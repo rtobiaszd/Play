@@ -1,0 +1,21 @@
+# Android / Gradle
+.gradle/
+build/
+app/build/
+local.properties
+*.iml
+.idea/
+captures/
+
+# APKs gerados localmente (o oficial sai do CI/CD no GitHub Release)
+*.apk
+*.aab
+*.idsig
+
+# Keystores e segredos — NUNCA versionar
+*.keystore
+*.jks
+keystore.properties
+
+# Sistema
+.DS_Store
