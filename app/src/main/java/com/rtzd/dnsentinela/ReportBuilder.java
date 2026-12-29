@@ -19,7 +19,7 @@ public class ReportBuilder {
         sb.append("- **Score de segurança:** ").append(r.score()).append("/100 (")
                 .append(r.scoreLabel()).append(")\n");
         sb.append("- **Motor de análise:** ").append(engineName).append("\n");
-        sb.append("- **Escopo:** auditoria defensiva e não destrutiva, em alvo que o usuário declarou ter autorização para testar.\n\n");
+        sb.append("- **Escopo:** teste autorizado e sem dano, em alvo que o usuário declarou ser dele ou ter autorização para testar. Prova mínima: nenhuma exploração, nenhum dado acessado/alterado.\n\n");
 
         sb.append("## Dados coletados\n\n");
         for (String f : r.facts) sb.append("- ").append(f).append("\n");
@@ -32,7 +32,12 @@ public class ReportBuilder {
                     .append("] ").append(f.title).append("\n\n");
             sb.append("- **Evidência:** ").append(f.detail).append("\n");
             sb.append("- **Impacto:** ").append(f.impact).append("\n");
-            sb.append("- **Correção recomendada:** ").append(f.fix).append("\n\n");
+            if (f.attackPath != null)
+                sb.append("- **Como entrou (caminho de ataque):** ").append(f.attackPath).append("\n");
+            sb.append("- **Correção recomendada:** ").append(f.fix).append("\n");
+            if (f.retest != null)
+                sb.append("- **Reteste para confirmar o fechamento:** ").append(f.retest).append("\n");
+            sb.append("\n");
         }
 
         sb.append("## Plano de ação priorizado\n\n");
