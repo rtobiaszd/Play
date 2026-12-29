@@ -22,7 +22,7 @@ rm -f "$OUT/app.unsigned.apk" "$OUT/app.aligned.apk" dnsentinela-ia.apk
   --manifest app/src/main/AndroidManifest.xml \
   -I "$ANDROID_JAR" --auto-add-overlay \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 4 --version-name 0.4.0
+  --version-code 5 --version-name 0.5.0
 
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -source 17 -target 17 -classpath "$ANDROID_JAR" \
   -d "$OUT/classes" \
