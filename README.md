@@ -27,7 +27,7 @@ profissionalmente, troque pela sua keystore de release (ver abaixo).
 
 ## ✨ Funcionalidades
 
-### 🎯 Simulação de ataque autorizado (v0.2.0)
+### 🎯 Simulação de ataque autorizado (v0.2.0+)
 O agente pensa como atacante **no seu domínio** e valida hipóteses de
 entrada com prova segura (GET/HEAD sequenciais, teto de requisições,
 cancelável):
@@ -49,6 +49,12 @@ cancelável):
 - Cada hipótese tem veredito (confirmada/refutada/inconclusiva) e cada
   achado traz **"como entrou"**, evidência mínima, correção e **reteste
   guiado** para confirmar o fechamento.
+- **Cadeia de ataque correlacionada (v0.3.0):** a IA local liga os achados
+  no caminho que um atacante usaria (ex.: arquivo exposto → credenciais →
+  painel; HTTP puro + cookie fraco → interceptação de sessão), com
+  confiança da correlação e a correção que **quebra a cadeia primeiro**.
+  O plano de ação do relatório é priorizado por **explorabilidade**
+  prática de cada achado, não só pela severidade.
 
 ### 🌐 Auditoria de DNS
 - Consultas via DNS-over-HTTPS (dns.google): **A, AAAA, NS, MX, TXT, SOA, CAA**
@@ -95,6 +101,7 @@ Java puro, **sem dependências externas**, UI programática, tema escuro.
 app/src/main/java/com/rtzd/dnsentinela/
 ├── MainActivity.java      UI (abas DNS / Rede / Ataque / Relatório)
 ├── AttackAgent.java       agente de ataque autorizado (hipóteses + prova segura)
+├── AttackChain.java       correlação de achados em cadeia de ataque + explorabilidade
 ├── DnsAuditor.java        coleta DNS (DoH + teste de resolvedor aberto)
 ├── NetworkScanner.java    descoberta na sub-rede privada do Wi-Fi
 ├── AiAnalyzer.java        interface do motor de análise (plugável)
@@ -163,7 +170,8 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 ## 🗺️ Roadmap
 
 - [x] Agente de ataque autorizado v1: hipóteses, bypass/exposição, fingerprint + CVEs, narrativa "como entrou" e reteste (v0.2.0)
-- [ ] Cadeia de ataque correlacionada + comparação entre execuções (fechou ou continua aberto)
+- [x] Cadeia de ataque correlacionada + priorização por explorabilidade (v0.3.0)
+- [ ] Histórico + comparação entre execuções (fechou ou continua aberto)
 - [ ] LLM local no aparelho (Gemma/MediaPipe) atrás da interface `AiAnalyzer`
 - [ ] Opção de API externa de IA com chave do usuário
 - [ ] Histórico de auditorias + comparação de score ao longo do tempo
