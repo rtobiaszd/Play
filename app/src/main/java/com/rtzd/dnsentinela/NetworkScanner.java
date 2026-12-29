@@ -170,6 +170,49 @@ public class NetworkScanner {
         return host;
     }
 
+    /** Tipo provável do dispositivo a partir de papel/portas/nome (heurística declarada). */
+    public static String probableType(HostInfo h) {
+        if (h.isGateway) return "Roteador / gateway";
+        if (h.isSelf) return "Este aparelho";
+        String name = h.hostname == null ? "" : h.hostname.toLowerCase();
+        if (name.contains("camera") || name.contains("cam") || h.openPorts.contains(554))
+            return "Câmera IP (provável)";
+        if (h.openPorts.contains(9100) || name.contains("print") || name.contains("impressora"))
+            return "Impressora (provável)";
+        if (h.openPorts.contains(445) || h.openPorts.contains(3389))
+            return "Computador Windows (provável)";
+        if (h.openPorts.contains(1883)) return "Dispositivo IoT / MQTT (provável)";
+        if (h.openPorts.contains(22)) return "Servidor / Linux (provável)";
+        if (h.openPorts.contains(53)) return "Servidor DNS (provável)";
+        if (h.openPorts.contains(80) || h.openPorts.contains(443)
+                || h.openPorts.contains(8080) || h.openPorts.contains(8443))
+            return "Equipamento com painel web (provável)";
+        return "Dispositivo não identificado";
+    }
+
+    /** Brechas por dispositivo (severidade + correção curta), p/ o cartão na UI. */
+    public static List<String> deviceBreaches(HostInfo h) {
+        List<String> out = new ArrayList<>();
+        for (int p : h.openPorts) {
+            switch (p) {
+                case 23: out.add("🔴 CRÍTICO — Telnet (23) em texto puro: desative e use SSH."); break;
+                case 21: out.add("🟠 ALTO — FTP (21) sem criptografia: migre p/ SFTP/FTPS ou desative."); break;
+                case 445: out.add("🟠 ALTO — SMB (445): atualize, desative SMBv1, nunca exponha à internet."); break;
+                case 3389: out.add("🟠 ALTO — RDP (3389): exija NLA/senha forte e restrinja por firewall/VPN."); break;
+                case 1883: out.add("🟡 MÉDIO — MQTT sem TLS (1883): use MQTTS 8883 com usuário/senha."); break;
+                case 554: out.add("🟡 MÉDIO — RTSP de câmera (554): troque senha padrão e bloqueie a internet dela."); break;
+                case 9100: out.add("🔵 BAIXO — Impressão RAW (9100): restrinja por firewall/VLAN."); break;
+                default: break;
+            }
+        }
+        if ((h.openPorts.contains(80) || h.openPorts.contains(8080))
+                && !h.openPorts.contains(443) && !h.openPorts.contains(8443))
+            out.add("🟡 MÉDIO — Painel HTTP sem HTTPS: login/sessão sem criptografia na rede.");
+        if (out.isEmpty())
+            out.add("🟢 Nenhuma brecha comum nas portas verificadas (não é garantia: firmware/senha padrão não são testados).");
+        return out;
+    }
+
     public static String portName(int port) {
         switch (port) {
             case 21: return "FTP";
