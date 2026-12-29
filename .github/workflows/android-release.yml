@@ -1,0 +1,65 @@
+name: Android CI/CD — APK + Release
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Instalar plataforma/build-tools 34
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Compilar APK (debug, instalável)
+        run: gradle assembleDebug --no-daemon
+
+      - name: Preparar artefato
+        run: |
+          mkdir -p dist
+          VERSION=$(grep -oP "versionName\s+'\K[^']+" app/build.gradle)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/dnsentinela-ia-v${VERSION}.apk"
+          ls -lh dist/
+
+      - name: Upload do APK como artefato do workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnsentinela-ia-apk
+          path: dist/*.apk
+
+      - name: Publicar GitHub Release da versão
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${VERSION}"
+          APK="dist/dnsentinela-ia-${TAG}.apk"
+          NOTES="DNSentinela IA ${TAG} — app pentester com IA para testar os próprios sistemas (ou autorizados) e corrigir antes de atacantes: auditoria de DNS, scan da rede local privada e relatório com plano de correção. APK assinado com chave debug (MVP): baixe, permita instalar de fontes desconhecidas e instale. Use apenas em domínios/redes que você tem autorização para testar."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG já existe; nada a publicar (suba a versão para nova Release)."
+          else
+            gh release create "$TAG" "$APK" --target "$GITHUB_SHA" --title "DNSentinela IA $TAG" --notes "$NOTES"
+          fi
