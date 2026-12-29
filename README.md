@@ -49,6 +49,11 @@ cancelável):
 - Cada hipótese tem veredito (confirmada/refutada/inconclusiva) e cada
   achado traz **"como entrou"**, evidência mínima, correção e **reteste
   guiado** para confirmar o fechamento.
+- **Modo homologação (v0.4.0):** declare que o alvo é seu ambiente de testes
+  e o ataque controlado real roda com escopo registrado no relatório e
+  intensidade controlada — sondas de verdade, nada mockado, validação parando
+  na prova segura (sem extração, persistência ou dano). Senha de conta de
+  teste nunca é pedida nem guardada.
 - **Cadeia de ataque correlacionada (v0.3.0):** a IA local liga os achados
   no caminho que um atacante usaria (ex.: arquivo exposto → credenciais →
   painel; HTTP puro + cookie fraco → interceptação de sessão), com
@@ -67,7 +72,21 @@ cancelável):
   DNS e o app faz uma única consulta UDP padrão para ver se ele responde
   recursão para qualquer cliente (risco de amplificação).
 
-### 📡 Rede local
+### 📡 Rede local e conectividade (v0.4.0)
+- **Painel de conectividade:** Wi-Fi ligado/desligado e rede atual (SSID, IP,
+  gateway, banda/canal, sinal), rede móvel **3G/4G/5G** + operadora e
+  **Bluetooth** ligado/desligado com dispositivos pareados — com permissões
+  Android corretas e degradação graciosa quando negadas.
+- **Scanner sem Wi-Fi:** lista as **redes Wi-Fi visíveis** ao redor mesmo sem
+  estar conectado a nenhuma, com segurança (aberta/WEP/WPA2/WPA3), canal e
+  sinal; rede aberta/WEP é marcada como risco.
+- **Modo promíscuo (honesto):** o Android comum não expõe captura
+  promíscua/monitor para apps sem root e hardware/driver compatível. O app
+  mostra esse limite e usa as alternativas permitidas — nunca finge captura
+  nem intercepta tráfego de terceiros.
+- **Cartões de dispositivos:** cada aparelho encontrado vira um cartão com
+  nome, IP, tipo provável, serviços/portas e **as brechas dele** com
+  severidade e correção (MAC/fabricante não é exposto pelo Android sem root).
 - Detecta IP/gateway do Wi-Fi e varre **somente a sub-rede privada /24**
   atual (10/8, 172.16/12, 192.168/16). Rede pública é recusada.
 - Lista dispositivos que respondem, hostname reverso quando houver e
@@ -104,6 +123,7 @@ app/src/main/java/com/rtzd/dnsentinela/
 ├── AttackChain.java       correlação de achados em cadeia de ataque + explorabilidade
 ├── DnsAuditor.java        coleta DNS (DoH + teste de resolvedor aberto)
 ├── NetworkScanner.java    descoberta na sub-rede privada do Wi-Fi
+├── Connectivity.java      painel de conectividade + redes Wi-Fi visíveis
 ├── AiAnalyzer.java        interface do motor de análise (plugável)
 ├── LocalAiAnalyzer.java   IA local heurística offline (MVP)
 ├── Finding.java           achado (severidade, impacto, correção)
@@ -171,6 +191,7 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 
 - [x] Agente de ataque autorizado v1: hipóteses, bypass/exposição, fingerprint + CVEs, narrativa "como entrou" e reteste (v0.2.0)
 - [x] Cadeia de ataque correlacionada + priorização por explorabilidade (v0.3.0)
+- [x] Painel de conectividade, scanner sem Wi-Fi, cartões de dispositivos e modo homologação (v0.4.0)
 - [ ] Histórico + comparação entre execuções (fechou ou continua aberto)
 - [ ] LLM local no aparelho (Gemma/MediaPipe) atrás da interface `AiAnalyzer`
 - [ ] Opção de API externa de IA com chave do usuário
