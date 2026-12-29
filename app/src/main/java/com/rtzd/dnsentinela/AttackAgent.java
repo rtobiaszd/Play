@@ -481,7 +481,7 @@ public class AttackAgent {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method);
                 conn.setRequestProperty("User-Agent",
-                        "DNSentinelaIA/0.2 (simulacao de ataque autorizado, prova segura)");
+                        "DNSentinelaIA/0.3 (simulacao de ataque autorizado, prova segura)");
                 Probe p = new Probe();
                 p.status = conn.getResponseCode();
                 p.finalUrl = current;
