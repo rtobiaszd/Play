@@ -46,12 +46,14 @@ public class MainActivity extends Activity {
     private final AiAnalyzer analyzer = new LocalAiAnalyzer();
 
     private CheckBox authCheck;
-    private LinearLayout dnsSection, netSection, reportSection;
-    private Button tabDns, tabNet, tabReport;
-    private EditText domainInput, resolverInput;
+    private LinearLayout dnsSection, netSection, attackSection, reportSection;
+    private Button tabDns, tabNet, tabAttack, tabReport;
+    private EditText domainInput, resolverInput, attackInput;
     private TextView dnsStatus, dnsResult, netStatus, netResult, reportText, scoreView;
+    private TextView attackLog, attackResult;
     private ProgressBar netProgress;
-    private Button dnsButton, netButton;
+    private Button dnsButton, netButton, attackButton, attackCancelButton;
+    private AttackAgent currentAgent;
     private String lastReport = "";
     private boolean busy = false;
 
@@ -68,8 +70,8 @@ public class MainActivity extends Activity {
 
         TextView title = text("🛡️ DNSentinela IA", 26, TEXT, true);
         root.addView(title);
-        root.addView(text("Auditoria defensiva de DNS e da sua rede local, "
-                + "com análise de IA rodando no próprio aparelho.", 14, MUTED, false));
+        root.addView(text("Auditoria de DNS, rede local e simulação de ataque autorizado "
+                + "(prova segura, sem dano), com análise de IA no próprio aparelho.", 14, MUTED, false));
         root.addView(text("Motor: " + analyzer.engineName()
                 + ". Nada é enviado para servidor nosso; as consultas DNS usam DNS-over-HTTPS público.",
                 12, MUTED, false));
@@ -90,10 +92,12 @@ public class MainActivity extends Activity {
         LinearLayout tabs = new LinearLayout(this);
         tabs.setOrientation(LinearLayout.HORIZONTAL);
         tabDns = tabButton("🌐 DNS");
-        tabNet = tabButton("📡 Rede Local");
+        tabNet = tabButton("📡 Rede");
+        tabAttack = tabButton("🎯 Ataque");
         tabReport = tabButton("📋 Relatório");
         tabs.addView(tabDns, weight());
         tabs.addView(tabNet, weight());
+        tabs.addView(tabAttack, weight());
         tabs.addView(tabReport, weight());
         root.addView(tabs);
 
@@ -104,14 +108,17 @@ public class MainActivity extends Activity {
 
         dnsSection = buildDnsSection();
         netSection = buildNetSection();
+        attackSection = buildAttackSection();
         reportSection = buildReportSection();
         root.addView(dnsSection);
         root.addView(netSection);
+        root.addView(attackSection);
         root.addView(reportSection);
         showSection(dnsSection);
 
         tabDns.setOnClickListener(v -> showSection(dnsSection));
         tabNet.setOnClickListener(v -> showSection(netSection));
+        tabAttack.setOnClickListener(v -> showSection(attackSection));
         tabReport.setOnClickListener(v -> showSection(reportSection));
 
         // Último relatório salvo
@@ -165,6 +172,32 @@ public class MainActivity extends Activity {
         s.addView(netStatus);
         netResult = monoText();
         s.addView(netResult);
+        return s;
+    }
+
+    private LinearLayout buildAttackSection() {
+        LinearLayout s = card();
+        s.addView(text("🎯 Simulação de ataque autorizado", 18, TEXT, true));
+        s.addView(text("O agente pensa como atacante no SEU domínio: levanta hipóteses de entrada "
+                + "(bypass/exposição de rotas e painéis, HTTP sem criptografia, headers/TLS fracos, "
+                + "versão do servidor com CVE conhecido) e valida cada uma com prova segura e mínima, "
+                + "parando na porta — sem baixar conteúdo sensível, sem testar senha, sem alterar nada. "
+                + "Cada achado mostra como entrou, a correção e o reteste.", 13, MUTED, false));
+        attackInput = input("ex.: meudominio.com.br", InputType.TYPE_TEXT_VARIATION_URI);
+        s.addView(attackInput);
+        attackButton = primaryButton("Simular ataque autorizado");
+        attackButton.setOnClickListener(v -> runAttackSimulation());
+        s.addView(attackButton);
+        attackCancelButton = primaryButton("Cancelar simulação");
+        attackCancelButton.setVisibility(View.GONE);
+        attackCancelButton.setOnClickListener(v -> {
+            if (currentAgent != null) currentAgent.cancel();
+        });
+        s.addView(attackCancelButton);
+        attackLog = monoText();
+        s.addView(attackLog);
+        attackResult = monoText();
+        s.addView(attackResult);
         return s;
     }
 
@@ -271,6 +304,33 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void runAttackSimulation() {
+        if (busy || !authorizedOrWarn()) return;
+        final String domain = DnsAuditor.sanitizeDomain(attackInput.getText().toString());
+        if (domain == null) {
+            toast("Domínio inválido. Ex.: meudominio.com.br");
+            return;
+        }
+        setBusy(true);
+        attackCancelButton.setVisibility(View.VISIBLE);
+        attackLog.setText("");
+        attackResult.setText("");
+        final AttackAgent agent = new AttackAgent();
+        currentAgent = agent;
+        new Thread(() -> {
+            ScanResult result = agent.run(domain, line ->
+                    runOnUiThread(() -> attackLog.append(line + "\n")));
+            final String report = ReportBuilder.build(result, agent.engineName());
+            runOnUiThread(() -> {
+                setBusy(false);
+                attackCancelButton.setVisibility(View.GONE);
+                currentAgent = null;
+                attackResult.setText(renderResult(result));
+                saveReport(report, result);
+            });
+        }).start();
+    }
+
     private String renderResult(ScanResult r) {
         StringBuilder sb = new StringBuilder();
         sb.append("Score: ").append(r.score()).append("/100 (")
@@ -280,8 +340,12 @@ public class MainActivity extends Activity {
         for (Finding f : r.sortedFindings()) {
             sb.append("\n").append(f.emoji()).append(" [").append(f.severityLabel())
                     .append("] ").append(f.title).append("\n")
-                    .append("   ").append(f.detail).append("\n")
-                    .append("   Correção: ").append(f.fix).append("\n");
+                    .append("   ").append(f.detail).append("\n");
+            if (f.attackPath != null)
+                sb.append("   Como entrou: ").append(f.attackPath).append("\n");
+            sb.append("   Correção: ").append(f.fix).append("\n");
+            if (f.retest != null)
+                sb.append("   Reteste: ").append(f.retest).append("\n");
         }
         sb.append("\nRelatório completo na aba 📋 Relatório.");
         return sb.toString();
@@ -318,9 +382,11 @@ public class MainActivity extends Activity {
     private void showSection(LinearLayout section) {
         dnsSection.setVisibility(section == dnsSection ? View.VISIBLE : View.GONE);
         netSection.setVisibility(section == netSection ? View.VISIBLE : View.GONE);
+        attackSection.setVisibility(section == attackSection ? View.VISIBLE : View.GONE);
         reportSection.setVisibility(section == reportSection ? View.VISIBLE : View.GONE);
         styleTab(tabDns, section == dnsSection);
         styleTab(tabNet, section == netSection);
+        styleTab(tabAttack, section == attackSection);
         styleTab(tabReport, section == reportSection);
     }
 
@@ -328,6 +394,7 @@ public class MainActivity extends Activity {
         busy = b;
         dnsButton.setEnabled(!b);
         netButton.setEnabled(!b);
+        attackButton.setEnabled(!b);
     }
 
     private int dp(int v) {
