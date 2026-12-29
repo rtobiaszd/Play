@@ -40,11 +40,33 @@ public class ReportBuilder {
             sb.append("\n");
         }
 
-        sb.append("## Plano de ação priorizado\n\n");
+        // Correlação: como os achados se combinam num caminho de ataque.
+        List<AttackChain> chains = AttackChain.analyze(r.findings);
+        if (!chains.isEmpty()) {
+            sb.append("## Cadeia de ataque plausível (correlação da IA)\n\n");
+            sb.append("Como um atacante combinaria os achados acima — caminho descrito, "
+                    + "nenhum passo executado além da prova segura já relatada.\n\n");
+            for (AttackChain c : chains) {
+                sb.append("### [").append(c.severityLabel()).append("] ")
+                        .append(c.title).append("\n\n");
+                for (int i = 0; i < c.steps.size(); i++)
+                    sb.append(i + 1).append(". ").append(c.steps.get(i)).append("\n");
+                sb.append("- **Quebre a cadeia primeiro aqui:** ").append(c.breakFirst).append("\n");
+                sb.append("- **Confiança da correlação:** ").append(c.confidence).append("\n\n");
+            }
+        }
+
+        sb.append("## Plano de ação priorizado (por explorabilidade)\n\n");
+        List<Finding> byExploitability = new java.util.ArrayList<>(sorted);
+        java.util.Collections.sort(byExploitability, (a, b) -> {
+            int d = AttackChain.exploitability(b) - AttackChain.exploitability(a);
+            return d != 0 ? d : a.severity.ordinal() - b.severity.ordinal();
+        });
         int n = 1;
-        for (Finding f : sorted) {
+        for (Finding f : byExploitability) {
             if (f.severity == Finding.Severity.INFO) continue;
-            sb.append(n++).append(". **").append(f.title).append("** — ")
+            sb.append(n++).append(". **").append(f.title).append("** (explorabilidade ")
+                    .append(AttackChain.exploitability(f)).append("/100) — ")
                     .append(f.fix).append("\n");
         }
         if (n == 1) sb.append("Nada urgente: mantenha monitoramento e boas práticas.\n");
