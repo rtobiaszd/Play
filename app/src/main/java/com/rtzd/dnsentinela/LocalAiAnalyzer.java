@@ -1,0 +1,298 @@
+package com.rtzd.dnsentinela;
+
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * "IA local" do MVP: motor heurístico offline que roda 100% no aparelho.
+ *
+ * Honestidade: isto ainda NÃO é um modelo de linguagem (LLM) embutido.
+ * É um conjunto de regras de especialista que interpreta os dados
+ * coletados, classifica severidade, explica impacto e recomenda correção
+ * em pt-BR. A interface {@link AiAnalyzer} permite trocar este motor por
+ * um LLM local (ex.: Gemma/MediaPipe) ou API externa depois.
+ */
+public class LocalAiAnalyzer implements AiAnalyzer {
+
+    @Override public String engineName() {
+        return "IA local heurística offline (MVP, sem LLM embutido)";
+    }
+
+    // ---------------------------------------------------------------- DNS
+    @Override
+    public void analyzeDns(DnsAuditor.DnsData d, ScanResult r) {
+        List<String> a = d.get("A"), aaaa = d.get("AAAA"), ns = d.get("NS"),
+                mx = d.get("MX"), txt = d.get("TXT"), caa = d.get("CAA");
+
+        r.facts.add("Domínio: " + d.domain);
+        r.facts.add("A: " + joinOr(a, "nenhum"));
+        r.facts.add("AAAA (IPv6): " + joinOr(aaaa, "nenhum"));
+        r.facts.add("NS: " + joinOr(ns, "nenhum"));
+        r.facts.add("MX: " + joinOr(mx, "nenhum"));
+        r.facts.add("CAA: " + joinOr(caa, "nenhum"));
+        r.facts.add("DNSSEC validado (flag AD): " + (d.dnssecValidated ? "sim" : "não"));
+        for (String t : txt) r.facts.add("TXT: " + t);
+        if (d.dmarc != null) r.facts.add("DMARC: " + d.dmarc);
+        if (d.openResolver != null) {
+            r.facts.add("Resolvedor testado: " + d.openResolverTarget
+                    + " → " + (d.openResolver ? "ABERTO (responde recursão)" : "fechado"));
+        }
+        for (String e : d.errors) r.facts.add("⚠️ " + e);
+
+        if (a.isEmpty() && aaaa.isEmpty()) {
+            add(r, Finding.Severity.ALTO, "Domínio sem registro A/AAAA",
+                    "Nenhum endereço IP publicado para " + d.domain + ".",
+                    "O site/serviço não resolve; pode ser domínio parado, erro de configuração ou registro removido.",
+                    "Publique um registro A (e AAAA se tiver IPv6) apontando para o servidor correto, ou confirme que o domínio é só para e-mail.", 15);
+        }
+        if (aaaa.isEmpty() && !a.isEmpty()) {
+            add(r, Finding.Severity.INFO, "Sem IPv6 (AAAA)",
+                    "Só há registro A (IPv4).",
+                    "Não é falha de segurança, mas limita alcance em redes IPv6.",
+                    "Se o provedor suportar, publique AAAA.", 0);
+        }
+
+        // NS
+        if (ns.isEmpty()) {
+            add(r, Finding.Severity.ALTO, "Sem registros NS visíveis",
+                    "A consulta NS não retornou servidores autoritativos.",
+                    "Sem NS o domínio fica refém da delegação no registrador e pode parar de resolver.",
+                    "Confira a delegação no registrador e publique pelo menos 2 NS.", 15);
+        } else if (ns.size() == 1) {
+            add(r, Finding.Severity.MEDIO, "Apenas 1 servidor NS",
+                    "NS único: " + ns.get(0),
+                    "Ponto único de falha: se esse servidor cair, o domínio inteiro some (site e e-mail).",
+                    "Use pelo menos 2 NS em redes diferentes (o provedor de DNS geralmente já oferece).", 10);
+        }
+
+        // DNSSEC
+        if (!d.dnssecValidated) {
+            add(r, Finding.Severity.MEDIO, "DNSSEC não validado",
+                    "A resposta não veio com a flag AD (Authenticated Data).",
+                    "Sem DNSSEC, respostas DNS podem ser forjadas (cache poisoning), redirecionando visitantes e e-mails.",
+                    "Ative DNSSEC no provedor de DNS e publique o registro DS no registrador.", 10);
+        } else {
+            add(r, Finding.Severity.INFO, "DNSSEC validado",
+                    "Flag AD presente na resposta.",
+                    "As respostas DNS são autenticadas, reduzindo risco de forja.",
+                    "Mantenha as chaves/DS atualizados ao trocar de provedor.", 0);
+        }
+
+        // CAA
+        if (caa.isEmpty()) {
+            add(r, Finding.Severity.BAIXO, "Sem registro CAA",
+                    "Nenhum CAA publicado.",
+                    "Qualquer autoridade certificadora pode emitir certificado TLS para o domínio, aumentando risco de certificado indevido.",
+                    "Publique CAA restringindo às CAs que você usa, ex.: 0 issue \"letsencrypt.org\".", 5);
+        }
+
+        // SPF / DMARC / MX
+        String spf = null;
+        for (String t : txt) {
+            String clean = t.replace("\"", "").trim();
+            if (clean.toLowerCase(Locale.ROOT).startsWith("v=spf1")) spf = clean;
+        }
+        boolean sendsMail = !mx.isEmpty();
+        if (spf == null) {
+            add(r, sendsMail ? Finding.Severity.ALTO : Finding.Severity.MEDIO,
+                    "Sem registro SPF",
+                    "Nenhum TXT v=spf1 encontrado.",
+                    "Qualquer servidor pode tentar enviar e-mail fingindo ser do seu domínio (spoofing/phishing).",
+                    sendsMail
+                        ? "Publique SPF listando só os servidores que enviam por você, terminando em -all."
+                        : "Se o domínio não envia e-mail, publique \"v=spf1 -all\" para bloquear falsificação.", sendsMail ? 15 : 8);
+        } else {
+            String low = spf.toLowerCase(Locale.ROOT);
+            if (low.contains("+all")) {
+                add(r, Finding.Severity.CRITICO, "SPF permissivo demais (+all)",
+                        spf,
+                        "+all autoriza QUALQUER servidor do mundo a enviar como seu domínio. SPF vira enfeite.",
+                        "Troque +all por -all (ou ~all durante transição) e liste só remetentes legítimos.", 25);
+            } else if (low.contains("?all")) {
+                add(r, Finding.Severity.ALTO, "SPF neutro (?all)",
+                        spf,
+                        "?all não reprova ninguém; falsificadores passam.",
+                        "Use -all após confirmar todos os remetentes legítimos.", 12);
+            } else if (low.contains("~all")) {
+                add(r, Finding.Severity.BAIXO, "SPF em modo suave (~all)",
+                        spf,
+                        "~all só marca como suspeito; parte dos provedores entrega mesmo assim.",
+                        "Quando estiver seguro dos remetentes, migre para -all.", 4);
+            } else {
+                add(r, Finding.Severity.INFO, "SPF presente e restritivo", spf,
+                        "Remetentes não autorizados tendem a ser reprovados.",
+                        "Revise o SPF ao trocar de provedor de e-mail.", 0);
+            }
+            if (!sendsMail) {
+                add(r, Finding.Severity.BAIXO, "SPF sem MX",
+                        "Há SPF mas nenhum MX publicado.",
+                        "Incoerência: domínio declara quem envia, mas não recebe e-mail. Pode ser intencional (só envio) ou erro.",
+                        "Se deveria receber e-mail, publique MX. Se é só envio, tudo bem — documente.", 4);
+            }
+        }
+
+        if (d.dmarc == null) {
+            add(r, sendsMail ? Finding.Severity.ALTO : Finding.Severity.MEDIO,
+                    "Sem DMARC",
+                    "Nenhum TXT válido em _dmarc." + d.domain + ".",
+                    "Sem DMARC, você não recebe relatórios de falsificação nem define o que fazer com e-mail falso (quarentena/rejeitar).",
+                    "Crie _dmarc TXT: v=DMARC1; p=none; rua=mailto:dmarc@" + d.domain
+                            + " e depois evolua para p=quarantine e p=reject.", sendsMail ? 15 : 8);
+        } else {
+            String low = d.dmarc.toLowerCase(Locale.ROOT);
+            if (low.contains("p=none")) {
+                add(r, Finding.Severity.MEDIO, "DMARC só monitorando (p=none)",
+                        d.dmarc,
+                        "p=none só gera relatório; e-mail falso continua sendo entregue.",
+                        "Após revisar os relatórios, avance para p=quarantine e depois p=reject.", 8);
+            } else if (low.contains("p=quarantine")) {
+                add(r, Finding.Severity.BAIXO, "DMARC em quarentena (p=quarantine)",
+                        d.dmarc,
+                        "E-mail falso vai para spam, mas ainda chega.",
+                        "Com relatórios limpos, avance para p=reject.", 3);
+            } else if (low.contains("p=reject")) {
+                add(r, Finding.Severity.INFO, "DMARC forte (p=reject)", d.dmarc,
+                        "E-mail que falha SPF/DKIM alinhado é rejeitado.",
+                        "Mantenha rua monitorado para não quebrar remetentes legítimos novos.", 0);
+            }
+            if (!low.contains("rua=")) {
+                add(r, Finding.Severity.BAIXO, "DMARC sem rua (relatórios)",
+                        d.dmarc,
+                        "Sem rua você não enxerga quem tenta falsificar seu domínio.",
+                        "Adicione rua=mailto:dmarc@" + d.domain + " ao DMARC.", 3);
+            }
+        }
+
+        // TXT expostos sensíveis
+        for (String t : txt) {
+            String low = t.toLowerCase(Locale.ROOT);
+            if (low.contains("password") || low.contains("senha") || low.contains("secret")
+                    || low.contains("api_key") || low.contains("apikey") || low.contains("token=")) {
+                add(r, Finding.Severity.CRITICO, "Possível segredo em registro TXT público",
+                        t,
+                        "TXT é público para o mundo inteiro. Segredo ali é segredo vazado.",
+                        "Remova o registro agora e rotacione a credencial exposta.", 30);
+            }
+        }
+
+        // Resolvedor aberto
+        if (d.openResolver != null && d.openResolver) {
+            add(r, Finding.Severity.ALTO, "Resolvedor DNS aberto",
+                    d.openResolverTarget + " respondeu recursão para este aparelho.",
+                    "Resolvedor aberto pode ser abusado em ataques de amplificação DNS contra terceiros e gerar abuso/bloqueio do seu IP.",
+                    "Restrinja recursão aos seus clientes/rede (allow-recursion/ACL) ou desative recursão se for autoritativo.", 20);
+        } else if (d.openResolver != null) {
+            add(r, Finding.Severity.INFO, "Resolvedor não aberto",
+                    d.openResolverTarget + " não respondeu recursão para cliente externo.",
+                    "Comportamento esperado para servidor autoritativo ou recursivo restrito.",
+                    "Nenhuma ação.", 0);
+        }
+    }
+
+    // ------------------------------------------------------------- Rede
+    @Override
+    public void analyzeNetwork(List<NetworkScanner.HostInfo> hosts, ScanResult r) {
+        r.facts.add("Dispositivos respondendo: " + hosts.size());
+        for (NetworkScanner.HostInfo h : hosts) {
+            StringBuilder sb = new StringBuilder(h.ip);
+            if (h.hostname != null) sb.append(" (").append(h.hostname).append(")");
+            if (h.isGateway) sb.append(" [roteador/gateway]");
+            if (h.isSelf) sb.append(" [este aparelho]");
+            if (h.openPorts.isEmpty()) {
+                sb.append(" — sem portas comuns abertas");
+            } else {
+                sb.append(" — portas: ");
+                for (int i = 0; i < h.openPorts.size(); i++) {
+                    if (i > 0) sb.append(", ");
+                    int p = h.openPorts.get(i);
+                    sb.append(p).append("/").append(NetworkScanner.portName(p));
+                }
+            }
+            r.facts.add(sb.toString());
+        }
+
+        for (NetworkScanner.HostInfo h : hosts) {
+            String who = h.ip + (h.hostname != null ? " (" + h.hostname + ")" : "");
+            for (int p : h.openPorts) {
+                switch (p) {
+                    case 23:
+                        add(r, Finding.Severity.CRITICO, "Telnet aberto em " + who,
+                                "Porta 23/Telnet respondendo.",
+                                "Telnet transmite login e senha em texto puro; qualquer um na rede pode capturar.",
+                                "Desative Telnet e use SSH. Se for equipamento antigo, isole numa VLAN sem acesso.", 20);
+                        break;
+                    case 21:
+                        add(r, Finding.Severity.ALTO, "FTP aberto em " + who,
+                                "Porta 21/FTP respondendo.",
+                                "FTP clássico também expõe credenciais e arquivos sem criptografia.",
+                                "Migre para SFTP/FTPS ou desative se não usa.", 12);
+                        break;
+                    case 445:
+                        add(r, Finding.Severity.ALTO, "SMB aberto em " + who,
+                                "Porta 445/SMB (compartilhamento Windows) respondendo.",
+                                "SMB é alvo clássico de ransomware e vazamento de arquivos se houver compartilhamento fraco.",
+                                "Mantenha o sistema atualizado, desative SMBv1, exija senha forte e nunca exponha 445 para a internet.", 12);
+                        break;
+                    case 3389:
+                        add(r, Finding.Severity.ALTO, "RDP aberto em " + who,
+                                "Porta 3389/Área de Trabalho Remota respondendo.",
+                                "RDP exposto sofre tentativa constante de senha; dentro da rede, um aparelho invadido vira ponte.",
+                                "Exija NLA + senha forte/MFA, restrinja por firewall e nunca exponha RDP direto na internet (use VPN).", 12);
+                        break;
+                    case 1883:
+                        add(r, Finding.Severity.MEDIO, "MQTT sem TLS em " + who,
+                                "Porta 1883/MQTT respondendo.",
+                                "MQTT na 1883 costuma ir sem criptografia e às vezes sem autenticação: dá para ler/comandar dispositivos IoT.",
+                                "Use MQTTS (8883) com usuário/senha e ACL por tópico.", 8);
+                        break;
+                    case 554:
+                        add(r, Finding.Severity.MEDIO, "RTSP de câmera em " + who,
+                                "Porta 554/RTSP respondendo.",
+                                "Câmeras com RTSP e senha padrão/fraca vazam imagem e viram entrada na rede.",
+                                "Troque a senha padrão, atualize o firmware e bloqueie acesso da câmera à internet.", 8);
+                        break;
+                    case 80:
+                    case 8080:
+                        if (!h.openPorts.contains(443) && !h.openPorts.contains(8443)) {
+                            add(r, Finding.Severity.MEDIO, "HTTP sem HTTPS em " + who,
+                                    "Porta " + p + "/HTTP aberta sem HTTPS correspondente.",
+                                    "Painel web sem criptografia expõe login e sessão para quem estiver na rede.",
+                                    "Ative HTTPS no equipamento ou restrinja o painel por IP/VPN.", 6);
+                        }
+                        break;
+                    case 9100:
+                        add(r, Finding.Severity.BAIXO, "Impressora exposta em " + who,
+                                "Porta 9100 (impressão RAW) respondendo.",
+                                "Qualquer um na rede pode imprimir e, em modelos antigos, explorar o serviço.",
+                                "Restrinja por firewall/VLAN e atualize o firmware.", 4);
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+
+        if (hosts.size() <= 1) {
+            add(r, Finding.Severity.INFO, "Poucos dispositivos encontrados",
+                    "Só " + hosts.size() + " aparelho(s) responderam.",
+                    "Aparelhos em modo econômico ou com firewall podem não responder; ausência aqui não prova ausência na rede.",
+                    "Confira também a lista de clientes DHCP no roteador.", 0);
+        }
+    }
+
+    // ------------------------------------------------------------- util
+    private void add(ScanResult r, Finding.Severity sev, String title, String detail,
+                     String impact, String fix, int points) {
+        r.findings.add(new Finding(sev, title, detail, impact, fix, points));
+    }
+
+    private String joinOr(List<String> list, String empty) {
+        if (list == null || list.isEmpty()) return empty;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(list.get(i));
+        }
+        return sb.toString();
+    }
+}
