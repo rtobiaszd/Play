@@ -51,6 +51,9 @@ public class MainActivity extends Activity {
     private EditText domainInput, resolverInput, attackInput;
     private TextView dnsStatus, dnsResult, netStatus, netResult, reportText, scoreView;
     private TextView attackLog, attackResult;
+    private TextView connPanel, visibleWifiResult;
+    private LinearLayout deviceCards;
+    private CheckBox homologCheck;
     private ProgressBar netProgress;
     private Button dnsButton, netButton, attackButton, attackCancelButton;
     private AttackAgent currentAgent;
@@ -117,7 +120,7 @@ public class MainActivity extends Activity {
         showSection(dnsSection);
 
         tabDns.setOnClickListener(v -> showSection(dnsSection));
-        tabNet.setOnClickListener(v -> showSection(netSection));
+        tabNet.setOnClickListener(v -> { showSection(netSection); refreshConnectivity(); });
         tabAttack.setOnClickListener(v -> showSection(attackSection));
         tabReport.setOnClickListener(v -> showSection(reportSection));
 
@@ -134,7 +137,9 @@ public class MainActivity extends Activity {
         LinearLayout s = card();
         s.addView(text("Auditoria de DNS do domínio", 18, TEXT, true));
         s.addView(text("Verifica A/AAAA, NS, MX, TXT/SPF, DMARC, CAA, DNSSEC "
-                + "e registros expostos.", 13, MUTED, false));
+                + "e registros expostos. O resultado mostra o resumo dos registros "
+                + "levantados e cruza exposição de e-mail (SPF/DMARC) e DNS com os "
+                + "achados; fingerprint de servidor/versões com CVEs fica na aba 🎯 Ataque.", 13, MUTED, false));
 
         domainInput = input("ex.: meudominio.com.br", InputType.TYPE_TEXT_VARIATION_URI);
         s.addView(domainInput);
@@ -155,13 +160,42 @@ public class MainActivity extends Activity {
 
     private LinearLayout buildNetSection() {
         LinearLayout s = card();
+        s.addView(text("📶 Conectividade", 18, TEXT, true));
+        connPanel = monoText();
+        s.addView(connPanel);
+        Button connButton = primaryButton("Atualizar painel / permitir acessos");
+        connButton.setOnClickListener(v -> {
+            requestPermissions(Connectivity.runtimePermissions(), 41);
+            refreshConnectivity();
+        });
+        s.addView(connButton);
+        s.addView(text("Modo promíscuo/monitor: o Android comum não expõe captura promíscua "
+                + "para apps sem root e hardware/driver compatível — este app não finge captura. "
+                + "Usamos o que a plataforma permite: redes Wi-Fi visíveis, dispositivos da rede "
+                + "atual e Bluetooth pareado. Nenhum tráfego de terceiros é interceptado.",
+                12, MUTED, false));
+
+        s.addView(text("Redes Wi-Fi visíveis (sem estar conectado)", 16, TEXT, true));
+        s.addView(text("Scanner sem Wi-Fi: lista as redes ao redor com segurança, canal e sinal, "
+                + "mesmo sem conectar em nenhuma. Rede aberta/WEP é marcada como risco. "
+                + "Exige permissão de localização (regra do Android).", 13, MUTED, false));
+        Button visibleButton = primaryButton("Listar redes Wi-Fi visíveis");
+        visibleButton.setOnClickListener(v -> runVisibleWifi());
+        s.addView(visibleButton);
+        visibleWifiResult = monoText();
+        s.addView(visibleWifiResult);
+
         s.addView(text("Dispositivos na rede local (Wi-Fi)", 18, TEXT, true));
-        s.addView(text("Varre apenas a sub-rede privada do Wi-Fi atual (/24) e lista "
-                + "aparelhos e portas comuns abertas. Recusa rede pública.", 13, MUTED, false));
+        s.addView(text("Varre apenas a sub-rede privada do Wi-Fi atual (/24) e mostra cada "
+                + "dispositivo num cartão: nome, IP, tipo provável, serviços/portas e as brechas "
+                + "dele com severidade e correção. Recusa rede pública.", 13, MUTED, false));
 
         netButton = primaryButton("Escanear rede local");
         netButton.setOnClickListener(v -> runNetworkScan());
         s.addView(netButton);
+        deviceCards = new LinearLayout(this);
+        deviceCards.setOrientation(LinearLayout.VERTICAL);
+        s.addView(deviceCards);
 
         netProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         netProgress.setMax(254);
@@ -183,9 +217,19 @@ public class MainActivity extends Activity {
                 + "versão do servidor com CVE conhecido) e valida cada uma com prova segura e mínima, "
                 + "parando na porta — sem baixar conteúdo sensível, sem testar senha, sem alterar nada. "
                 + "Cada achado mostra como entrou, a correção e o reteste.", 13, MUTED, false));
-        attackInput = input("ex.: meudominio.com.br", InputType.TYPE_TEXT_VARIATION_URI);
+        attackInput = input("ex.: homolog.meudominio.com.br", InputType.TYPE_TEXT_VARIATION_URI);
         s.addView(attackInput);
-        attackButton = primaryButton("Simular ataque autorizado");
+        homologCheck = new CheckBox(this);
+        homologCheck.setText("🧪 Ambiente de homologação: é meu sistema de testes e quero "
+                + "ataque controlado real (sondas executadas de verdade, intensidade controlada) "
+                + "para achar a falha antes dos hackers.");
+        homologCheck.setTextColor(TEXT);
+        homologCheck.setTextSize(14);
+        s.addView(homologCheck);
+        s.addView(text("Mesmo em homologação: validação para na prova segura da falha — sem "
+                + "exploração invasiva, sem extrair dados, sem persistência, sem dano. "
+                + "Senha de conta de teste nunca é pedida nem guardada pelo app.", 12, MUTED, false));
+        attackButton = primaryButton("Executar ataque controlado autorizado");
         attackButton.setOnClickListener(v -> runAttackSimulation());
         s.addView(attackButton);
         attackCancelButton = primaryButton("Cancelar simulação");
@@ -254,7 +298,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     setBusy(false);
                     dnsStatus.setText("Concluído.");
-                    dnsResult.setText(renderResult(result));
+                    dnsResult.setText(dnsSummary(data) + renderResult(result));
                     saveReport(report, result);
                 });
             } catch (Exception e) {
@@ -298,6 +342,7 @@ public class MainActivity extends Activity {
                 setBusy(false);
                 netProgress.setVisibility(View.GONE);
                 netStatus.setText("Concluído: " + hosts.size() + " dispositivo(s) respondendo.");
+                renderDeviceCards(hosts);
                 netResult.setText(renderResult(result));
                 saveReport(report, result);
             });
@@ -317,9 +362,10 @@ public class MainActivity extends Activity {
         attackResult.setText("");
         final AttackAgent agent = new AttackAgent();
         currentAgent = agent;
+        final boolean homolog = homologCheck.isChecked();
         new Thread(() -> {
             ScanResult result = agent.run(domain, line ->
-                    runOnUiThread(() -> attackLog.append(line + "\n")));
+                    runOnUiThread(() -> attackLog.append(line + "\n")), homolog);
             final String report = ReportBuilder.build(result, agent.engineName());
             runOnUiThread(() -> {
                 setBusy(false);
@@ -329,6 +375,140 @@ public class MainActivity extends Activity {
                 saveReport(report, result);
             });
         }).start();
+    }
+
+
+    private void refreshConnectivity() {
+        if (connPanel == null) return;
+        Connectivity.Snapshot c = Connectivity.snapshot(this);
+        StringBuilder sb = new StringBuilder();
+        sb.append("Wi-Fi: ").append(c.wifiOn ? "ligado" : "DESLIGADO");
+        if (c.wifiConnected) {
+            sb.append(" — conectado");
+            if (c.ssid != null) sb.append(" em \"").append(c.ssid).append("\"");
+            else if (!c.locationGranted) sb.append(" (nome da rede exige permissão de localização)");
+            sb.append("\n  IP ").append(c.selfIp)
+              .append(" · gateway ").append(c.gatewayIp == null ? "?" : c.gatewayIp);
+            if (c.frequencyMhz > 0)
+                sb.append(" · ").append(Connectivity.bandLabel(c.frequencyMhz))
+                  .append(" canal ").append(Connectivity.channelFromFrequency(c.frequencyMhz));
+            if (c.linkSpeedMbps > 0) sb.append(" · ").append(c.linkSpeedMbps).append(" Mbps");
+            if (c.rssiDbm != Integer.MIN_VALUE) sb.append(" · sinal ").append(c.rssiDbm).append(" dBm");
+        } else if (c.wifiOn) {
+            sb.append(" — não conectado (o scanner de redes visíveis funciona assim mesmo)");
+        }
+        sb.append("\nRede móvel: ");
+        if (c.mobileGeneration != null) sb.append(c.mobileGeneration);
+        else if (c.mobileActive) sb.append("ativa (geração exige permissão de telefone)");
+        else sb.append("não é a conexão ativa");
+        if (c.mobileOperator != null) sb.append(" · ").append(c.mobileOperator);
+        sb.append("\nBluetooth: ");
+        if (!c.bluetoothAvailable) sb.append("indisponível neste aparelho");
+        else if (!c.bluetoothOn) sb.append("DESLIGADO");
+        else if (c.bondedNeedsPermission) sb.append("ligado (pareados exigem permissão Bluetooth)");
+        else {
+            sb.append("ligado · ").append(c.bondedDevices.size()).append(" pareado(s)");
+            for (String d : c.bondedDevices) sb.append("\n  • ").append(d);
+        }
+        connPanel.setText(sb.toString());
+    }
+
+    private void runVisibleWifi() {
+        refreshConnectivity();
+        Connectivity.Snapshot c = Connectivity.snapshot(this);
+        if (!c.wifiOn) {
+            visibleWifiResult.setText("Wi-Fi desligado: ligue o Wi-Fi para listar as redes ao redor "
+                    + "(não precisa conectar em nenhuma).");
+            return;
+        }
+        if (!c.locationGranted) {
+            requestPermissions(Connectivity.runtimePermissions(), 41);
+            visibleWifiResult.setText("O Android exige permissão de localização para listar redes "
+                    + "Wi-Fi visíveis. Permita e toque de novo — a localização não é enviada a ninguém.");
+            return;
+        }
+        visibleWifiResult.setText("Procurando redes visíveis…");
+        new Thread(() -> {
+            java.util.List<Connectivity.VisibleNetwork> nets =
+                    Connectivity.visibleWifiNetworks(this);
+            runOnUiThread(() -> {
+                if (nets.isEmpty()) {
+                    visibleWifiResult.setText("Nenhuma rede retornada agora (o Android limita a "
+                            + "frequência do scan). Aguarde alguns segundos e tente de novo.");
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.append(nets.size()).append(" rede(s) visível(is), da mais forte p/ mais fraca:\n");
+                for (Connectivity.VisibleNetwork n : nets) {
+                    sb.append(n.risky ? "\n⚠️ " : "\n• ").append(n.ssid)
+                      .append(" — ").append(n.security)
+                      .append(" · ").append(Connectivity.bandLabel(n.frequencyMhz))
+                      .append(" canal ").append(Connectivity.channelFromFrequency(n.frequencyMhz))
+                      .append(" · ").append(n.levelDbm).append(" dBm");
+                    if (n.security.equals("Aberta"))
+                        sb.append("\n   RISCO: rede aberta, tráfego sem criptografia do Wi-Fi.");
+                    else if (n.security.equals("WEP"))
+                        sb.append("\n   RISCO: WEP é quebrado em minutos; migre p/ WPA2/WPA3.");
+                }
+                visibleWifiResult.setText(sb.toString());
+            });
+        }).start();
+    }
+
+    private void renderDeviceCards(java.util.List<NetworkScanner.HostInfo> hosts) {
+        deviceCards.removeAllViews();
+        for (NetworkScanner.HostInfo h : hosts) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(12), dp(10), dp(12), dp(10));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(Color.parseColor("#0F1930"));
+            bg.setCornerRadius(dp(10));
+            bg.setStroke(dp(1), Color.parseColor("#26365C"));
+            card.setBackground(bg);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.setMargins(0, dp(8), 0, 0);
+            card.setLayoutParams(p);
+            String title = (h.hostname != null ? h.hostname : h.ip)
+                    + (h.isGateway ? "  [roteador/gateway]" : h.isSelf ? "  [este aparelho]" : "");
+            card.addView(text("📟 " + title, 15, TEXT, true));
+            card.addView(text("IP " + h.ip + " · " + NetworkScanner.probableType(h)
+                    + " · MAC/fabricante: não exposto pelo Android sem root nesta rede",
+                    12, MUTED, false));
+            if (h.openPorts.isEmpty()) {
+                card.addView(text("Serviços: nenhuma porta comum aberta.", 13, TEXT, false));
+            } else {
+                StringBuilder ports = new StringBuilder("Serviços/portas: ");
+                for (int i = 0; i < h.openPorts.size(); i++) {
+                    if (i > 0) ports.append(", ");
+                    int port = h.openPorts.get(i);
+                    ports.append(port).append("/").append(NetworkScanner.portName(port));
+                }
+                card.addView(text(ports.toString(), 13, TEXT, false));
+            }
+            for (String breach : NetworkScanner.deviceBreaches(h))
+                card.addView(text(breach, 13, TEXT, false));
+            deviceCards.addView(card);
+        }
+    }
+
+    private String dnsSummary(DnsAuditor.DnsData data) {
+        StringBuilder sb = new StringBuilder("— Registros levantados —\n");
+        String[] types = {"A", "AAAA", "NS", "MX", "TXT", "SOA", "CAA"};
+        for (String t : types) {
+            java.util.List<String> vals = data.get(t);
+            sb.append(t).append(": ");
+            if (vals.isEmpty()) sb.append("(nenhum)\n");
+            else {
+                sb.append(vals.size()).append(" registro(s)\n");
+                for (String v : vals) sb.append("   ").append(v).append("\n");
+            }
+        }
+        sb.append("DMARC: ").append(data.dmarc == null ? "(ausente)" : data.dmarc).append("\n");
+        sb.append("DNSSEC validado (flag AD): ").append(data.dnssecValidated ? "sim" : "não")
+          .append("\n\n");
+        return sb.toString();
     }
 
     private String renderResult(ScanResult r) {
