@@ -1,0 +1,431 @@
+package com.rtzd.dnsentinela;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+/**
+ * DNSentinela IA — auditoria defensiva de DNS e rede local.
+ *
+ * Regras de escopo embutidas:
+ *  - checkbox de autorização obrigatório antes de qualquer scan;
+ *  - testes não destrutivos de configuração/exposição apenas;
+ *  - rede local limitada à sub-rede privada do Wi-Fi atual.
+ */
+public class MainActivity extends Activity {
+
+    private static final int BG = Color.parseColor("#0B1220");
+    private static final int CARD = Color.parseColor("#141E33");
+    private static final int ACCENT = Color.parseColor("#22C55E");
+    private static final int ACCENT2 = Color.parseColor("#38BDF8");
+    private static final int TEXT = Color.parseColor("#E5EDF7");
+    private static final int MUTED = Color.parseColor("#94A3B8");
+    private static final int DANGER = Color.parseColor("#F87171");
+
+    private final AiAnalyzer analyzer = new LocalAiAnalyzer();
+
+    private CheckBox authCheck;
+    private LinearLayout dnsSection, netSection, reportSection;
+    private Button tabDns, tabNet, tabReport;
+    private EditText domainInput, resolverInput;
+    private TextView dnsStatus, dnsResult, netStatus, netResult, reportText, scoreView;
+    private ProgressBar netProgress;
+    private Button dnsButton, netButton;
+    private String lastReport = "";
+    private boolean busy = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BG);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(20), dp(16), dp(28));
+        scroll.addView(root);
+
+        TextView title = text("🛡️ DNSentinela IA", 26, TEXT, true);
+        root.addView(title);
+        root.addView(text("Auditoria defensiva de DNS e da sua rede local, "
+                + "com análise de IA rodando no próprio aparelho.", 14, MUTED, false));
+        root.addView(text("Motor: " + analyzer.engineName()
+                + ". Nada é enviado para servidor nosso; as consultas DNS usam DNS-over-HTTPS público.",
+                12, MUTED, false));
+
+        // Autorização obrigatória
+        LinearLayout authCard = card();
+        authCheck = new CheckBox(this);
+        authCheck.setText("Confirmo que tenho autorização para testar este domínio/rede "
+                + "(é meu ou tenho permissão do responsável).");
+        authCheck.setTextColor(TEXT);
+        authCheck.setTextSize(14);
+        authCard.addView(authCheck);
+        authCard.addView(text("Uso apenas defensivo: testes não destrutivos de configuração "
+                + "e exposição. Sem exploração, força bruta ou derrubada de serviço.", 12, MUTED, false));
+        root.addView(authCard);
+
+        // Abas
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL);
+        tabDns = tabButton("🌐 DNS");
+        tabNet = tabButton("📡 Rede Local");
+        tabReport = tabButton("📋 Relatório");
+        tabs.addView(tabDns, weight());
+        tabs.addView(tabNet, weight());
+        tabs.addView(tabReport, weight());
+        root.addView(tabs);
+
+        scoreView = text("", 18, ACCENT, true);
+        scoreView.setGravity(Gravity.CENTER);
+        scoreView.setPadding(0, dp(10), 0, 0);
+        root.addView(scoreView);
+
+        dnsSection = buildDnsSection();
+        netSection = buildNetSection();
+        reportSection = buildReportSection();
+        root.addView(dnsSection);
+        root.addView(netSection);
+        root.addView(reportSection);
+        showSection(dnsSection);
+
+        tabDns.setOnClickListener(v -> showSection(dnsSection));
+        tabNet.setOnClickListener(v -> showSection(netSection));
+        tabReport.setOnClickListener(v -> showSection(reportSection));
+
+        // Último relatório salvo
+        SharedPreferences prefs = getSharedPreferences("dnsentinela", MODE_PRIVATE);
+        lastReport = prefs.getString("last_report", "");
+        if (!lastReport.isEmpty()) reportText.setText(lastReport);
+
+        setContentView(scroll);
+    }
+
+    // ------------------------------------------------------------ seções
+    private LinearLayout buildDnsSection() {
+        LinearLayout s = card();
+        s.addView(text("Auditoria de DNS do domínio", 18, TEXT, true));
+        s.addView(text("Verifica A/AAAA, NS, MX, TXT/SPF, DMARC, CAA, DNSSEC "
+                + "e registros expostos.", 13, MUTED, false));
+
+        domainInput = input("ex.: meudominio.com.br", InputType.TYPE_TEXT_VARIATION_URI);
+        s.addView(domainInput);
+        resolverInput = input("Opcional: IP do seu servidor DNS p/ testar resolvedor aberto (ex.: 203.0.113.10)",
+                InputType.TYPE_CLASS_TEXT);
+        s.addView(resolverInput);
+
+        dnsButton = primaryButton("Analisar DNS");
+        dnsButton.setOnClickListener(v -> runDnsAudit());
+        s.addView(dnsButton);
+
+        dnsStatus = text("", 13, ACCENT2, false);
+        s.addView(dnsStatus);
+        dnsResult = monoText();
+        s.addView(dnsResult);
+        return s;
+    }
+
+    private LinearLayout buildNetSection() {
+        LinearLayout s = card();
+        s.addView(text("Dispositivos na rede local (Wi-Fi)", 18, TEXT, true));
+        s.addView(text("Varre apenas a sub-rede privada do Wi-Fi atual (/24) e lista "
+                + "aparelhos e portas comuns abertas. Recusa rede pública.", 13, MUTED, false));
+
+        netButton = primaryButton("Escanear rede local");
+        netButton.setOnClickListener(v -> runNetworkScan());
+        s.addView(netButton);
+
+        netProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        netProgress.setMax(254);
+        netProgress.setVisibility(View.GONE);
+        s.addView(netProgress);
+
+        netStatus = text("", 13, ACCENT2, false);
+        s.addView(netStatus);
+        netResult = monoText();
+        s.addView(netResult);
+        return s;
+    }
+
+    private LinearLayout buildReportSection() {
+        LinearLayout s = card();
+        s.addView(text("Relatório da última auditoria", 18, TEXT, true));
+        s.addView(text("Gerado em Markdown, pronto para compartilhar com quem cuida "
+                + "do domínio/rede.", 13, MUTED, false));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button share = primaryButton("Compartilhar");
+        share.setOnClickListener(v -> shareReport());
+        Button copy = primaryButton("Copiar");
+        copy.setOnClickListener(v -> copyReport());
+        row.addView(share, weight());
+        row.addView(copy, weight());
+        s.addView(row);
+
+        reportText = monoText();
+        reportText.setText("Nenhum relatório ainda. Rode uma auditoria de DNS ou de rede local.");
+        s.addView(reportText);
+        return s;
+    }
+
+    // ------------------------------------------------------------ ações
+    private boolean authorizedOrWarn() {
+        if (!authCheck.isChecked()) {
+            toast("Marque a confirmação de autorização antes de escanear.");
+            return false;
+        }
+        return true;
+    }
+
+    private void runDnsAudit() {
+        if (busy || !authorizedOrWarn()) return;
+        final String domain = DnsAuditor.sanitizeDomain(domainInput.getText().toString());
+        if (domain == null) {
+            toast("Domínio inválido. Ex.: meudominio.com.br");
+            return;
+        }
+        final String resolver = resolverInput.getText().toString().trim();
+        setBusy(true);
+        dnsStatus.setText("Consultando DNS de " + domain + "…");
+        dnsResult.setText("");
+
+        new Thread(() -> {
+            try {
+                DnsAuditor.DnsData data = new DnsAuditor()
+                        .collect(domain, resolver.isEmpty() ? null : resolver);
+                ScanResult result = new ScanResult("Auditoria de DNS", domain);
+                analyzer.analyzeDns(data, result);
+                final String report = ReportBuilder.build(result, analyzer.engineName());
+                runOnUiThread(() -> {
+                    setBusy(false);
+                    dnsStatus.setText("Concluído.");
+                    dnsResult.setText(renderResult(result));
+                    saveReport(report, result);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    setBusy(false);
+                    dnsStatus.setText("Erro: " + e.getMessage()
+                            + " — confira sua conexão e tente de novo.");
+                });
+            }
+        }).start();
+    }
+
+    private void runNetworkScan() {
+        if (busy || !authorizedOrWarn()) return;
+        final NetworkScanner scanner = new NetworkScanner();
+        final NetworkScanner.LocalNet net = scanner.detectLocalNet(this);
+        if (net == null) {
+            toast("Não detectei Wi-Fi em rede privada. Conecte no Wi-Fi da rede que você quer auditar.");
+            netStatus.setText("Sem Wi-Fi privado detectado — scan recusado por segurança.");
+            return;
+        }
+        setBusy(true);
+        netProgress.setVisibility(View.VISIBLE);
+        netProgress.setProgress(0);
+        netStatus.setText("Varrendo " + net.subnetBase + "0/24 "
+                + "(você: " + net.selfIp + ", gateway: "
+                + (net.gatewayIp == null ? "?" : net.gatewayIp) + ")…");
+        netResult.setText("");
+
+        new Thread(() -> {
+            List<NetworkScanner.HostInfo> hosts = scanner.scan(net, (done, total, ip) ->
+                    runOnUiThread(() -> {
+                        netProgress.setProgress(done);
+                        netStatus.setText("Varrendo " + net.subnetBase + "0/24 — "
+                                + done + "/" + total);
+                    }));
+            ScanResult result = new ScanResult("Rede local (Wi-Fi)", net.subnetBase + "0/24");
+            analyzer.analyzeNetwork(hosts, result);
+            final String report = ReportBuilder.build(result, analyzer.engineName());
+            runOnUiThread(() -> {
+                setBusy(false);
+                netProgress.setVisibility(View.GONE);
+                netStatus.setText("Concluído: " + hosts.size() + " dispositivo(s) respondendo.");
+                netResult.setText(renderResult(result));
+                saveReport(report, result);
+            });
+        }).start();
+    }
+
+    private String renderResult(ScanResult r) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Score: ").append(r.score()).append("/100 (")
+                .append(r.scoreLabel()).append(")\n\n");
+        for (String f : r.facts) sb.append("• ").append(f).append("\n");
+        sb.append("\n— Achados —\n");
+        for (Finding f : r.sortedFindings()) {
+            sb.append("\n").append(f.emoji()).append(" [").append(f.severityLabel())
+                    .append("] ").append(f.title).append("\n")
+                    .append("   ").append(f.detail).append("\n")
+                    .append("   Correção: ").append(f.fix).append("\n");
+        }
+        sb.append("\nRelatório completo na aba 📋 Relatório.");
+        return sb.toString();
+    }
+
+    private void saveReport(String report, ScanResult result) {
+        lastReport = report;
+        reportText.setText(report);
+        scoreView.setText("Score " + result.score() + "/100 — " + result.scoreLabel()
+                + "  (" + result.target + ")");
+        scoreView.setTextColor(result.score() >= 75 ? ACCENT
+                : result.score() >= 55 ? Color.parseColor("#FACC15") : DANGER);
+        getSharedPreferences("dnsentinela", MODE_PRIVATE)
+                .edit().putString("last_report", report).apply();
+    }
+
+    private void shareReport() {
+        if (lastReport.isEmpty()) { toast("Nenhum relatório ainda."); return; }
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_SUBJECT, "DNSentinela IA — Relatório de auditoria");
+        send.putExtra(Intent.EXTRA_TEXT, lastReport);
+        startActivity(Intent.createChooser(send, "Compartilhar relatório"));
+    }
+
+    private void copyReport() {
+        if (lastReport.isEmpty()) { toast("Nenhum relatório ainda."); return; }
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        cm.setPrimaryClip(ClipData.newPlainText("relatorio-dnsentinela", lastReport));
+        toast("Relatório copiado.");
+    }
+
+    // ------------------------------------------------------------ UI util
+    private void showSection(LinearLayout section) {
+        dnsSection.setVisibility(section == dnsSection ? View.VISIBLE : View.GONE);
+        netSection.setVisibility(section == netSection ? View.VISIBLE : View.GONE);
+        reportSection.setVisibility(section == reportSection ? View.VISIBLE : View.GONE);
+        styleTab(tabDns, section == dnsSection);
+        styleTab(tabNet, section == netSection);
+        styleTab(tabReport, section == reportSection);
+    }
+
+    private void setBusy(boolean b) {
+        busy = b;
+        dnsButton.setEnabled(!b);
+        netButton.setEnabled(!b);
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density);
+    }
+
+    private LinearLayout.LayoutParams weight() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p.setMargins(dp(3), dp(3), dp(3), dp(3));
+        return p;
+    }
+
+    private LinearLayout card() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(14), dp(14), dp(14), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(CARD);
+        bg.setCornerRadius(dp(14));
+        l.setBackground(bg);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, dp(10), 0, 0);
+        l.setLayoutParams(p);
+        return l;
+    }
+
+    private TextView text(String s, int size, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(3), 0, dp(3));
+        return t;
+    }
+
+    private TextView monoText() {
+        TextView t = text("", 13, TEXT, false);
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setTextIsSelectable(true);
+        return t;
+    }
+
+    private EditText input(String hint, int type) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setHintTextColor(MUTED);
+        e.setTextColor(TEXT);
+        e.setInputType(type);
+        e.setSingleLine(true);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#0F1930"));
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), Color.parseColor("#26365C"));
+        e.setBackground(bg);
+        e.setPadding(dp(12), dp(12), dp(12), dp(12));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, dp(8), 0, 0);
+        e.setLayoutParams(p);
+        return e;
+    }
+
+    private Button primaryButton(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(Color.parseColor("#06281A"));
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(ACCENT);
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.setMargins(0, dp(10), 0, dp(4));
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    private Button tabButton(String label) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextSize(13);
+        return b;
+    }
+
+    private void styleTab(Button b, boolean active) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(active ? ACCENT2 : CARD);
+        bg.setCornerRadius(dp(10));
+        b.setBackground(bg);
+        b.setTextColor(active ? Color.parseColor("#04263B") : TEXT);
+        b.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+    }
+}
