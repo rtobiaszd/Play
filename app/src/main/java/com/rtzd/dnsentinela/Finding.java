@@ -10,6 +10,8 @@ public class Finding {
     public final String impact;   // por que isso importa
     public final String fix;      // correção recomendada
     public final int points;      // pontos descontados do score (0 = informativo)
+    public final String attackPath; // "como entrou": caminho de entrada narrado (pode ser null)
+    public final String retest;     // reteste guiado p/ confirmar o fechamento (pode ser null)
 
     public Finding(Severity severity, String title, String detail,
                    String impact, String fix, int points) {
@@ -19,6 +21,21 @@ public class Finding {
         this.impact = impact;
         this.fix = fix;
         this.points = points;
+        this.attackPath = null;
+        this.retest = null;
+    }
+
+    public Finding(Severity severity, String title, String detail,
+                   String impact, String fix, int points,
+                   String attackPath, String retest) {
+        this.severity = severity;
+        this.title = title;
+        this.detail = detail;
+        this.impact = impact;
+        this.fix = fix;
+        this.points = points;
+        this.attackPath = attackPath;
+        this.retest = retest;
     }
 
     public String severityLabel() {
