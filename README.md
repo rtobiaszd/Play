@@ -1,15 +1,18 @@
 # 🛡️ DNSentinela IA
 
-App Android de **auditoria defensiva de cibersegurança** com análise de IA
-rodando no próprio aparelho: testa a configuração de DNS de um domínio,
-escaneia os dispositivos da sua rede local (Wi-Fi) e gera um relatório
-com score, achados por severidade e plano de correção priorizado.
+App Android de **cibersegurança com IA local**: testa a configuração de DNS
+de um domínio, escaneia os dispositivos da sua rede local (Wi-Fi), **simula
+um ataque autorizado** contra o seu próprio site (hipóteses de entrada
+validadas com prova segura, sem dano) e gera um relatório com score, achados
+por severidade, caminho de entrada narrado e plano de correção priorizado.
 
 > ⚠️ **Uso autorizado apenas.** Use somente em domínios e redes que são
 > seus ou para os quais você tem permissão do responsável. O app exige a
 > confirmação de autorização antes de qualquer scan e faz apenas testes
-> **não destrutivos** de configuração/exposição: sem exploração, sem
-> força bruta, sem DoS, sem bypass.
+> **não destrutivos** com prova mínima: sem exploração destrutiva, sem
+> força bruta/teste de senhas, sem DoS, sem exfiltrar dados, sem
+> persistência — a simulação de ataque para "na porta" e mostra como
+> entraria, para você corrigir antes de um atacante de verdade.
 
 ## 📥 Baixar o APK (GitHub Release)
 
@@ -22,7 +25,30 @@ O APK do MVP é assinado com a **chave debug** do Android (instalável
 direto, sem Play Store). Para publicar na Play Store ou distribuir
 profissionalmente, troque pela sua keystore de release (ver abaixo).
 
-## ✨ Funcionalidades (MVP v0.1.0)
+## ✨ Funcionalidades
+
+### 🎯 Simulação de ataque autorizado (v0.2.0)
+O agente pensa como atacante **no seu domínio** e valida hipóteses de
+entrada com prova segura (GET/HEAD sequenciais, teto de requisições,
+cancelável):
+- **Bypass/exposição:** rotas e painéis que deveriam ser fechados
+  (`.env`, `.git/HEAD`, backup de `wp-config`, `phpinfo`, `server-status`,
+  Actuator, `/admin`, `/wp-admin`, phpMyAdmin, Tomcat Manager). A prova é
+  só o status HTTP — **nenhum conteúdo sensível é baixado**. Linha de base
+  anti-falso-positivo para sites catch-all/SPA.
+- **Entrada sem criptografia:** HTTP puro entrega conteúdo ou redireciona
+  para HTTPS?
+- **Headers/cookies:** HSTS, CSP, anti-clickjacking, nosniff, Referrer-Policy;
+  flags Secure/HttpOnly/SameSite (valor do cookie nunca é coletado).
+- **Fingerprint + CVEs:** servidor/tecnologias/versões anunciados
+  correlacionados com CVEs conhecidos (ex.: Apache 2.4.49/50, Heartbleed,
+  PHP sem suporte), com confiança declarada e versão corrigida; detecção
+  de WordPress pela página pública.
+- **TLS:** certificado vencido/perto de vencer, emissor, cifra e handshake
+  TLS 1.0/1.1 ainda aceito.
+- Cada hipótese tem veredito (confirmada/refutada/inconclusiva) e cada
+  achado traz **"como entrou"**, evidência mínima, correção e **reteste
+  guiado** para confirmar o fechamento.
 
 ### 🌐 Auditoria de DNS
 - Consultas via DNS-over-HTTPS (dns.google): **A, AAAA, NS, MX, TXT, SOA, CAA**
@@ -67,7 +93,8 @@ Java puro, **sem dependências externas**, UI programática, tema escuro.
 
 ```
 app/src/main/java/com/rtzd/dnsentinela/
-├── MainActivity.java      UI (abas DNS / Rede Local / Relatório)
+├── MainActivity.java      UI (abas DNS / Rede / Ataque / Relatório)
+├── AttackAgent.java       agente de ataque autorizado (hipóteses + prova segura)
 ├── DnsAuditor.java        coleta DNS (DoH + teste de resolvedor aberto)
 ├── NetworkScanner.java    descoberta na sub-rede privada do Wi-Fi
 ├── AiAnalyzer.java        interface do motor de análise (plugável)
@@ -122,8 +149,10 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 
 ## ⚠️ Limitações honestas
 
-- IA do MVP é heurística offline, não LLM; não “ataca” nada — audita
-  configuração e exposição de forma defensiva.
+- IA é heurística offline, não LLM; a simulação de ataque valida hipóteses
+  com prova mínima e para na porta — não explora, não baixa dados, não
+  testa senhas. Correlação de CVE é por fingerprint público (banner pode
+  mentir; distribuição pode ter backport) — confirme no servidor.
 - DNSSEC é inferido pela flag AD do resolvedor DoH, não por validação
   completa da cadeia de confiança no aparelho.
 - Scan de rede só enxerga quem responde na sub-rede /24 do Wi-Fi;
@@ -133,6 +162,8 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 
 ## 🗺️ Roadmap
 
+- [x] Agente de ataque autorizado v1: hipóteses, bypass/exposição, fingerprint + CVEs, narrativa "como entrou" e reteste (v0.2.0)
+- [ ] Cadeia de ataque correlacionada + comparação entre execuções (fechou ou continua aberto)
 - [ ] LLM local no aparelho (Gemma/MediaPipe) atrás da interface `AiAnalyzer`
 - [ ] Opção de API externa de IA com chave do usuário
 - [ ] Histórico de auditorias + comparação de score ao longo do tempo
