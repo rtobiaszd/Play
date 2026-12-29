@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.rtzd.dnsentinela'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.rtzd.dnsentinela'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            // MVP: assinatura debug (instalável direto do GitHub Release).
+            // Para produção, configure uma keystore própria via secrets do
+            // GitHub Actions — passo a passo no README.
+            signingConfig signingConfigs.debug
+        }
+        debug {
+            debuggable true
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    // Java puro, sem dependências externas no MVP.
+}
