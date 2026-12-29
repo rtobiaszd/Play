@@ -62,8 +62,9 @@ public class AttackAgent {
     }
 
     private volatile boolean cancelled = false;
+    private List<StackFingerprint.Hit> stackHits = new ArrayList<>();
     private int requests = 0;
-    private static final int MAX_REQUESTS = 40;
+    private static final int MAX_REQUESTS = 80;
     private static final int TIMEOUT_MS = 6000;
     private static final int PAUSE_MS = 120;
 
@@ -71,7 +72,7 @@ public class AttackAgent {
     public boolean isCancelled() { return cancelled; }
 
     public String engineName() {
-        return "Agente de ataque autorizado v1 (heurístico local offline, prova segura sem dano)";
+        return "Agente de ataque autorizado v2 multi-stack (heurístico local offline, prova segura sem dano)";
     }
 
     // ------------------------------------------------------------ orquestrador
@@ -297,6 +298,46 @@ public class AttackAgent {
                         "Confira em Painel → Atualizações se está tudo na última versão e rode a simulação de novo.");
             }
         }
+
+        // Multi-stack (v0.5.0): React/Next, Node/Nest, Python/Django/
+        // Flask/FastAPI, Go, PHP/Laravel, Java/Spring, .NET, Vue/Nuxt,
+        // Angular, Rails etc. — sinais públicos (headers, nome de
+        // cookie, marcas no HTML), com evidência e confiança.
+        List<String> cookieNames = new ArrayList<>();
+        for (String c : home.cookies) cookieNames.add(c.split("=", 2)[0].trim());
+        stackHits = StackFingerprint.detect(h, home.body, cookieNames);
+        if (stackHits.isEmpty()) {
+            r.facts.add("Fingerprint multi-stack: nenhuma stack reconhecida nos sinais públicos — enumeração ampla de rotas típicas será usada");
+            verdicts.add("Stack: não reconhecida pelos sinais públicos (enumeração ampla)");
+        } else {
+            for (StackFingerprint.Hit hit : stackHits) {
+                r.facts.add("Stack detectada: " + hit.stack
+                        + (hit.version != null ? " " + hit.version : "")
+                        + " — evidência: " + hit.evidence + " (confiança " + hit.confidence + ")");
+            }
+            verdicts.add("Stacks detectadas: " + stackHits.size()
+                    + " (ver fatos) — rotas típicas de cada uma serão enumeradas");
+            StringBuilder names = new StringBuilder();
+            for (StackFingerprint.Hit hit : stackHits) {
+                if (names.length() > 0) names.append(", ");
+                names.append(hit.stack).append(hit.version != null ? " " + hit.version : "");
+            }
+            add(r, Finding.Severity.INFO, "Tecnologias detectadas: " + names,
+                    "Sinais públicos (headers, nomes de cookie, marcas no HTML) indicam: " + names + ".",
+                    "Cada tecnologia tem painéis, endpoints de debug e arquivos típicos que robôs de ataque enumeram automaticamente; saber a stack é o primeiro passo do atacante — e o seu para fechar as portas certas.",
+                    "Mantenha framework e dependências atualizados (npm audit / pip-audit / composer audit / bundler-audit conforme a stack), desligue debug/docs em produção e confira os achados de rotas desta execução.",
+                    0,
+                    "1) Agente leu só o que qualquer visitante recebe (headers, nomes de cookie, HTML público). 2) As marcas de " + names + " estavam lá — o mesmo mapa que um robô usa para escolher as próximas sondas.",
+                    "Confira as versões reais no servidor/projeto e rode a simulação de novo após atualizar.");
+            for (String[] cve : StackFingerprint.cveHints(stackHits)) {
+                verdicts.add("CVE/tecnologia: " + cve[0] + " (confiança declarada no achado)");
+                add(r, Finding.Severity.ALTO, "Tecnologia com risco conhecido: " + cve[0],
+                        "Correlação a partir do fingerprint público. Confiança média/baixa conforme o achado: banner pode mentir e pode haver backport — confirme a versão real no servidor.",
+                        cve[1], cve[2], 15,
+                        "1) Agente identificou a tecnologia/versão pelos sinais públicos. 2) Ela bate com um risco conhecido (" + cve[0] + "). Nenhum exploit foi tentado.",
+                        "Confirme a versão no servidor, atualize e rode a simulação de novo.");
+            }
+        }
     }
 
     private void checkCve(ScanResult r, List<String> verdicts, String bannerLower,
@@ -387,11 +428,6 @@ public class AttackAgent {
     }
 
     // ------------------------------------------------------------ rotas expostas
-    private static class Route {
-        final String path; final String label; final boolean sensitiveFile;
-        Route(String p, String l, boolean s) { path = p; label = l; sensitiveFile = s; }
-    }
-
     private void probeExposedRoutes(String domain, ScanResult r,
                                     List<String> verdicts, Progress progress) {
         // Linha de base: rota inexistente. Se ela voltar 200, o site é
@@ -404,62 +440,85 @@ public class AttackAgent {
             r.facts.add("Linha de base: rota inexistente retornou 200 (catch-all) — sondagem de rotas inconclusiva");
         }
 
-        Route[] routes = {
-            new Route("/.env", "arquivo de segredos .env", true),
-            new Route("/.git/HEAD", "repositório .git", true),
-            new Route("/.git/config", "configuração do .git", true),
-            new Route("/wp-config.php.bak", "backup do wp-config.php", true),
-            new Route("/phpinfo.php", "phpinfo()", true),
-            new Route("/server-status", "status do Apache (server-status)", true),
-            new Route("/actuator/env", "Spring Actuator /env", true),
-            new Route("/admin", "painel /admin", false),
-            new Route("/wp-admin/", "painel do WordPress (/wp-admin)", false),
-            new Route("/phpmyadmin/", "phpMyAdmin", false),
-            new Route("/manager/html", "Tomcat Manager", false),
-        };
-
-        for (Route route : routes) {
+        // Enumeração ampla de superfície por stack (v0.5.0): rotas
+        // típicas da(s) tecnologia(s) detectada(s) — ou conjunto amplo
+        // se nada foi detectado. Prova mínima: só status, sem corpo.
+        List<StackFingerprint.RouteSpec> routes = StackFingerprint.routesFor(stackHits);
+        step(progress, "   enumerando " + routes.size() + " rota(s) típica(s) "
+                + (stackHits.isEmpty() ? "(conjunto amplo multi-stack)" : "das stacks detectadas")
+                + " — só status, sem baixar conteúdo, sem testar senha…");
+        for (StackFingerprint.RouteSpec route : routes) {
             if (cancelled) return;
-            step(progress, "   sondando " + route.path + " (só status, sem baixar conteúdo)…");
+            if (route.path.equals("/.well-known/security.txt")) continue; // tratado abaixo
+            step(progress, "   sondando " + route.path + " (" + route.stack + ")…");
             Probe p = probe("https://" + domain + route.path, "HEAD", false, false);
-            if (p != null && p.status == 405) // HEAD não suportado: GET sem ler corpo
+            if (p != null && p.status == 405)
                 p = probe("https://" + domain + route.path, "GET", false, false);
             if (p == null) continue;
-            r.facts.add("Rota " + route.path + " → HTTP " + p.status
+            r.facts.add("Rota " + route.path + " [" + route.stack + "] → HTTP " + p.status
                     + (p.location != null ? " → " + p.location : ""));
-
             if (p.status == 200 && !catchAll) {
-                if (route.sensitiveFile) {
-                    verdicts.add("Exposição: CONFIRMADA — " + route.path + " responde 200 sem autenticação");
-                    add(r, Finding.Severity.CRITICO,
-                            "Arquivo sensível exposto: " + route.path,
-                            "HEAD https://" + domain + route.path + " retornou HTTP 200 sem autenticação. O conteúdo NÃO foi baixado (prova mínima, só o status).",
-                            route.label + " público pode entregar senhas de banco, chaves de API e código-fonte para qualquer visitante — entrada direta, sem precisar de exploit.",
-                            "Bloqueie o acesso web a esse caminho no servidor (negar .env/.git/backups), tire o arquivo da pasta pública e ROTACIONE qualquer segredo que já esteve exposto.",
-                            30,
-                            "1) Agente pediu " + route.path + " como visitante anônimo, só o status (HEAD). 2) O servidor respondeu 200 (existe e está aberto). Parou na porta: nenhum conteúdo foi baixado. Um atacante baixaria.",
-                            "Peça https://" + domain + route.path + " no navegador/terminal: deve dar 403/404. Rode a simulação de novo.");
-                } else {
-                    verdicts.add("Painel exposto: CONFIRMADO — " + route.path + " responde 200 sem pedir autenticação nesta sondagem");
-                    add(r, Finding.Severity.ALTO,
-                            "Painel administrativo acessível: " + route.path,
-                            "HEAD https://" + domain + route.path + " retornou HTTP 200 (sem redirecionar para login nesta sondagem). Nenhuma credencial foi testada.",
-                            route.label + " aberto para a internet é alvo permanente de força bruta e de falhas conhecidas do painel.",
-                            "Restrinja o painel por IP/VPN ou coloque atrás de autenticação forte com 2FA; mantenha o painel atualizado.",
-                            15,
-                            "1) Agente pediu " + route.path + " como visitante anônimo. 2) O painel respondeu aberto (200). Nenhuma senha foi testada — a entrada demonstrada é a porta visível.",
-                            "Acesse " + route.path + " de fora da sua rede: deve pedir autenticação forte ou nem responder. Rode a simulação de novo.");
+                switch (route.kind) {
+                    case SENSITIVE:
+                        verdicts.add("Exposição: CONFIRMADA — " + route.path + " responde 200 sem autenticação");
+                        add(r, Finding.Severity.CRITICO,
+                                "Arquivo sensível exposto: " + route.path,
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 sem autenticação (" + route.label + ", stack " + route.stack + "). O conteúdo NÃO foi baixado (prova mínima, só o status).",
+                                route.label + " público pode entregar senhas de banco, chaves de API, dependências/versões e código-fonte para qualquer visitante — entrada direta, sem precisar de exploit.",
+                                "Bloqueie o acesso web a esse caminho no servidor, tire o arquivo da pasta pública e ROTACIONE qualquer segredo que já esteve exposto.",
+                                30,
+                                "1) Agente pediu " + route.path + " como visitante anônimo, só o status (HEAD). 2) O servidor respondeu 200 (existe e está aberto). Parou na porta: nenhum conteúdo foi baixado. Um atacante baixaria.",
+                                "Peça https://" + domain + route.path + " no navegador/terminal: deve dar 403/404. Rode a simulação de novo.");
+                        break;
+                    case DEBUG:
+                        verdicts.add("Debug/health interno exposto: CONFIRMADO — " + route.path + " responde 200");
+                        add(r, Finding.Severity.ALTO,
+                                "Endpoint de debug/interno exposto: " + route.path,
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 sem autenticação (" + route.label + ", stack " + route.stack + "). Corpo não lido.",
+                                "Endpoints de debug/internos vazam variáveis de ambiente, rotas, métricas e às vezes memória do processo — mapa completo para o próximo passo do ataque.",
+                                "Desligue debug em produção ou restrinja " + route.path + " por IP/VPN/autenticação forte; exponha só um /health simples, se precisar.",
+                                18,
+                                "1) Agente enumerou rotas típicas da stack detectada. 2) " + route.path + " respondeu aberto (200) para visitante anônimo. Parou no status, sem ler o conteúdo.",
+                                "Acesse " + route.path + " de fora da sua rede: deve dar 403/404 ou pedir autenticação. Rode a simulação de novo.");
+                        break;
+                    case PANEL:
+                        verdicts.add("Painel exposto: CONFIRMADO — " + route.path + " responde 200 sem pedir autenticação nesta sondagem");
+                        add(r, Finding.Severity.ALTO,
+                                "Painel administrativo acessível: " + route.path,
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 (sem redirecionar para login nesta sondagem; " + route.label + "). Nenhuma credencial foi testada.",
+                                route.label + " aberto para a internet é alvo permanente de força bruta e de falhas conhecidas do painel.",
+                                "Restrinja o painel por IP/VPN ou coloque atrás de autenticação forte com 2FA; mantenha o painel atualizado.",
+                                15,
+                                "1) Agente pediu " + route.path + " como visitante anônimo. 2) O painel respondeu aberto (200). Nenhuma senha foi testada — a entrada demonstrada é a porta visível.",
+                                "Acesse " + route.path + " de fora da sua rede: deve pedir autenticação forte ou nem responder. Rode a simulação de novo.");
+                        break;
+                    case DOCS:
+                        verdicts.add("Documentação de API exposta: " + route.path + " responde 200");
+                        add(r, Finding.Severity.MEDIO,
+                                "Documentação/endpoint de API exposto: " + route.path,
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 (" + route.label + "). Corpo não lido; nenhuma chamada de API foi feita.",
+                                "Swagger/OpenAPI/GraphQL públicos entregam o mapa completo da API (rotas, parâmetros, modelos) e encurtam o caminho para achar endpoint sem autenticação. GraphQL com introspecção ligada em produção agrava isso.",
+                                "Se a API não é pública, desligue docs/introspecção em produção ou exija autenticação; se é pública, garanta que nenhum endpoint sensível apareça sem auth.",
+                                8,
+                                "1) Agente enumerou rotas típicas de API da stack. 2) " + route.path + " respondeu 200 para visitante anônimo. Nenhuma chamada foi executada.",
+                                "Acesse " + route.path + " anonimamente após ajustar: deve dar 403/404 ou pedir login. Rode a simulação de novo.");
+                        break;
+                    default: // HEALTH
+                        r.facts.add("Rota informativa aberta: " + route.path + " (" + route.label + ") — confira se não vaza versão/detalhe interno");
+                        break;
                 }
-            } else if ((p.status == 401 || p.status == 403) && !route.sensitiveFile) {
-                verdicts.add("Painel " + route.path + ": existe, mas responde " + p.status + " (protegido nesta sondagem)");
+            } else if ((p.status == 401 || p.status == 403)
+                    && (route.kind == StackFingerprint.Kind.PANEL
+                        || route.kind == StackFingerprint.Kind.DEBUG)) {
+                verdicts.add("Rota " + route.path + ": existe, mas responde " + p.status + " (protegida nesta sondagem)");
                 add(r, Finding.Severity.BAIXO,
-                        "Painel existe e está protegido: " + route.path,
-                        "HEAD " + route.path + " retornou HTTP " + p.status + ".",
-                        "O painel está visível para a internet, mas exigiu autenticação/bloqueou nesta sondagem. Continua sendo alvo de força bruta se a senha for fraca.",
+                        "Painel/debug existe e está protegido: " + route.path,
+                        "HEAD " + route.path + " retornou HTTP " + p.status + " (" + route.label + ").",
+                        "A rota está visível para a internet, mas exigiu autenticação/bloqueou nesta sondagem. Continua sendo alvo se a senha for fraca.",
                         "Mantenha senha forte + 2FA, limite tentativas de login e, se possível, restrinja por IP/VPN.",
                         3,
                         "1) Agente pediu " + route.path + " anonimamente. 2) O servidor barrou (" + p.status + "). A porta existe, mas está trancada nesta sondagem.",
-                        "Confirme 2FA ativo no painel e rode a simulação de novo após qualquer mudança.");
+                        "Confirme 2FA ativo e rode a simulação de novo após qualquer mudança.");
             }
         }
 
@@ -501,7 +560,7 @@ public class AttackAgent {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method);
                 conn.setRequestProperty("User-Agent",
-                        "DNSentinelaIA/0.3 (simulacao de ataque autorizado, prova segura)");
+                        "DNSentinelaIA/0.5 (simulacao de ataque autorizado, prova segura)");
                 Probe p = new Probe();
                 p.status = conn.getResponseCode();
                 p.finalUrl = current;
