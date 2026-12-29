@@ -44,6 +44,19 @@ cancelável):
   correlacionados com CVEs conhecidos (ex.: Apache 2.4.49/50, Heartbleed,
   PHP sem suporte), com confiança declarada e versão corrigida; detecção
   de WordPress pela página pública.
+- **Cobertura multi-stack (v0.5.0):** não é só WordPress — fingerprint de
+  **React/Next.js, Vue/Nuxt, Angular, SvelteKit, Node.js/Express/NestJS,
+  Python/Django/Flask/FastAPI, Go, PHP/Laravel, Java/Spring/Tomcat, .NET,
+  Ruby on Rails** e mais, por headers, nomes de cookie e marcas no HTML
+  público. Para cada stack detectada (ou conjunto amplo, se nenhuma for
+  reconhecida), enumeração das **rotas típicas** que um robô de ataque
+  testaria: painéis, debug/health/actuator/pprof, swagger/OpenAPI/GraphQL
+  e arquivos sensíveis da tecnologia (`.env`, `package.json`,
+  `appsettings.json`, `web.config`, `composer.json`, `Gemfile.lock`,
+  logs, backups...). CVEs por tecnologia quando há versão pública
+  (ex.: Tomcat Ghostcat, jQuery antigo, IIS sem suporte, patch do
+  Next.js CVE-2025-29927). Enumeração ampla de superfície, prova mínima:
+  só status HTTP, sem baixar conteúdo e **sem testar senha**.
 - **TLS:** certificado vencido/perto de vencer, emissor, cifra e handshake
   TLS 1.0/1.1 ainda aceito.
 - Cada hipótese tem veredito (confirmada/refutada/inconclusiva) e cada
