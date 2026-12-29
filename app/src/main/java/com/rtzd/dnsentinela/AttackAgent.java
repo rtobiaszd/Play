@@ -76,10 +76,30 @@ public class AttackAgent {
 
     // ------------------------------------------------------------ orquestrador
     public ScanResult run(String domain, Progress progress) {
-        ScanResult r = new ScanResult("Simulação de ataque autorizado", domain);
+        return run(domain, progress, false);
+    }
+
+    /**
+     * Ataque controlado real (sondas executadas de verdade, nada mockado).
+     * Em modo homologação o usuário declara que o alvo é o ambiente de
+     * testes dele: o escopo fica registrado no relatório e a intensidade
+     * continua controlada (sequencial, teto de requisições, cancelável,
+     * prova segura parando na porta — sem exploração invasiva, extração
+     * de dados, persistência ou dano, mesmo em homologação).
+     */
+    public ScanResult run(String domain, Progress progress, boolean homologation) {
+        ScanResult r = new ScanResult(homologation
+                ? "Ataque controlado em homologação" : "Simulação de ataque autorizado", domain);
         List<String> verdicts = new ArrayList<>();
         step(progress, "🎯 Escopo confirmado pelo usuário: " + domain
                 + " (somente este domínio; prova segura, sem dano).");
+        if (homologation) {
+            step(progress, "🧪 Modo homologação: ambiente de testes declarado pelo usuário. "
+                    + "Sondas reais executadas com intensidade controlada; validação para na "
+                    + "prova segura da falha, sem extrair dados nem alterar o sistema.");
+            r.facts.add("Ambiente: homologação (declarado pelo usuário) — escopo " + domain
+                    + ", intensidade controlada, sondas reais com prova segura.");
+        }
 
         // 1) Reconhecimento HTTPS
         step(progress, "🔎 Hipótese 1 — superfície web: o que o servidor entrega e revela?");
