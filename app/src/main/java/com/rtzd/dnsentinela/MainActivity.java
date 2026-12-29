@@ -336,6 +336,18 @@ public class MainActivity extends Activity {
         sb.append("Score: ").append(r.score()).append("/100 (")
                 .append(r.scoreLabel()).append(")\n\n");
         for (String f : r.facts) sb.append("• ").append(f).append("\n");
+        java.util.List<AttackChain> chains = AttackChain.analyze(r.findings);
+        if (!chains.isEmpty()) {
+            sb.append("\n— Cadeia de ataque plausível (IA) —\n");
+            for (AttackChain c : chains) {
+                sb.append("\n[").append(c.severityLabel()).append("] ")
+                        .append(c.title).append("\n");
+                for (int i = 0; i < c.steps.size(); i++)
+                    sb.append("   ").append(i + 1).append(". ")
+                            .append(c.steps.get(i)).append("\n");
+                sb.append("   Quebre primeiro aqui: ").append(c.breakFirst).append("\n");
+            }
+        }
         sb.append("\n— Achados —\n");
         for (Finding f : r.sortedFindings()) {
             sb.append("\n").append(f.emoji()).append(" [").append(f.severityLabel())
