@@ -116,6 +116,24 @@ public class PureLogicTest {
         assertEquals(15, c.scoreDelta());
     }
 
+    @Test
+    public void evolucaoDoScoreAgrupaPorAlvo() {
+        List<ScanHistory.Entry> entries = Arrays.asList(
+                new ScanHistory.Entry("dns", "a.com", 3L, 90),
+                new ScanHistory.Entry("dns", "a.com", 1L, 40),
+                new ScanHistory.Entry("dns", "a.com", 2L, 65),
+                new ScanHistory.Entry("dns", "b.com", 1L, 50));
+        String trend = ScanHistory.trendText(entries);
+        // Só a.com (2+ execuções), em ordem cronológica, escala fixa.
+        assertTrue(trend.contains("a.com"));
+        assertFalse(trend.contains("b.com"));
+        assertTrue(trend.contains("40 → 90/100 (+50) em 3 execuções"));
+        assertTrue(trend.contains("melhor 90"));
+        assertTrue(ScanHistory.historySummary(entries).contains("Evolução do score"));
+        assertEquals("", ScanHistory.trendText(
+                Arrays.asList(new ScanHistory.Entry("dns", "x.com", 1L, 10))));
+    }
+
     // ----------------------------------------------------- fingerprint
 
     @Test
