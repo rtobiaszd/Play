@@ -22,6 +22,24 @@ import org.junit.Test;
  */
 public class PureLogicTest {
 
+    // ---------------------------------------------------------- DANE/BIMI
+
+    @Test
+    public void daneTlsaEBimiParse() {
+        assertEquals("mail.exemplo.com", DnsTrust.mxHost("10 mail.exemplo.com."));
+        assertEquals(null, DnsTrust.mxHost("0 ."));
+        int[] p = DnsTrust.parseTlsa("3 1 1 ABCDEF0123456789");
+        assertTrue(p != null && p[0] == 3 && p[1] == 1 && p[2] == 1);
+        assertEquals(null, DnsTrust.parseTlsa("9 1 1 ABCDEF0123456789"));
+        assertEquals(null, DnsTrust.parseTlsa("3 1 1 xyz"));
+        assertEquals("https://exemplo.com/logo.svg",
+                DnsTrust.bimiTag("v=BIMI1; l=https://exemplo.com/logo.svg; a=", "l"));
+        assertEquals(null, DnsTrust.bimiTag("v=BIMI1; l=https://exemplo.com/logo.svg; a=", "a"));
+        assertTrue(DnsTrust.dmarcStrongForBimi("v=DMARC1; p=reject; rua=mailto:d@exemplo.com"));
+        assertFalse(DnsTrust.dmarcStrongForBimi("v=DMARC1; p=none"));
+        assertFalse(DnsTrust.dmarcStrongForBimi(null));
+    }
+
     // ---------------------------------------------------------- escopo
 
     @Test
