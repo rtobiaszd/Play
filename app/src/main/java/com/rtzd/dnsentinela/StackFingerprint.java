@@ -242,6 +242,15 @@ public class StackFingerprint {
         put(map, "/backup.sql", "backup de banco backup.sql", Kind.SENSITIVE, "genérico");
         put(map, "/backup.zip", "backup backup.zip", Kind.SENSITIVE, "genérico");
         put(map, "/config.php.bak", "backup de config.php", Kind.SENSITIVE, "genérico");
+        put(map, "/.env.production", ".env.production", Kind.SENSITIVE, "genérico");
+        put(map, "/.env.backup", "backup de .env", Kind.SENSITIVE, "genérico");
+        put(map, "/.htpasswd", ".htpasswd (senhas do Apache)", Kind.SENSITIVE, "genérico");
+        put(map, "/db.sql", "dump de banco db.sql", Kind.SENSITIVE, "genérico");
+        put(map, "/dump.sql", "dump de banco dump.sql", Kind.SENSITIVE, "genérico");
+        put(map, "/config.json", "config.json público", Kind.SENSITIVE, "genérico");
+        put(map, "/.aws/credentials", "credenciais AWS (.aws/credentials)", Kind.SENSITIVE, "genérico");
+        put(map, "/wp-config.php", "wp-config.php (não deve ser servido)", Kind.SENSITIVE, "WordPress");
+        put(map, "/admin", "painel /admin genérico", Kind.PANEL, "genérico");
         put(map, "/server-status", "status do Apache (server-status)", Kind.DEBUG, "Apache");
         put(map, "/server-info", "info do Apache (server-info)", Kind.DEBUG, "Apache");
         put(map, "/.well-known/security.txt", "security.txt", Kind.HEALTH, "genérico");
