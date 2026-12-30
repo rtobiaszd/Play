@@ -56,7 +56,11 @@ public class ReportBuilder {
             }
         }
 
-        sb.append("## Plano de ação priorizado (por explorabilidade)\n\n");
+        sb.append("## Plano de blindagem priorizado (feche nesta ordem)\n\n");
+        sb.append("Ordenado por explorabilidade prática: o item 1 é a porta mais "
+                + "provável de entrada. Corrija um bloco, rode a simulação de novo "
+                + "(reteste antes/depois) e só considere fechado quando o achado "
+                + "sumir da nova execução — guarde os dois relatórios como prova.\n\n");
         List<Finding> byExploitability = new java.util.ArrayList<>(sorted);
         java.util.Collections.sort(byExploitability, (a, b) -> {
             int d = AttackChain.exploitability(b) - AttackChain.exploitability(a);
@@ -68,6 +72,8 @@ public class ReportBuilder {
             sb.append(n++).append(". **").append(f.title).append("** (explorabilidade ")
                     .append(AttackChain.exploitability(f)).append("/100) — ")
                     .append(f.fix).append("\n");
+            if (f.retest != null)
+                sb.append("   - Reteste: ").append(f.retest).append("\n");
         }
         if (n == 1) sb.append("Nada urgente: mantenha monitoramento e boas práticas.\n");
 
