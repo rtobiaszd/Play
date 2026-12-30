@@ -77,6 +77,11 @@ cancelável):
 - **Plano de blindagem (v0.6.0):** o relatório ordena as correções por
   explorabilidade ("feche nesta ordem"), cada item com seu **reteste**
   para confirmar o fechamento na execução seguinte (antes/depois).
+- **Evolução do score (v0.12.0):** na aba Relatório, cada alvo com 2+
+  execuções ganha uma linha do tempo do score em blocos (sparkline, escala
+  fixa 0–100 p/ não exagerar variação pequena), primeira → última com a
+  variação, melhor/pior e achados acionáveis na última — a leitura rápida
+  de "está melhorando?" entre correção e reteste, só com o histórico local.
 - **Testes unitários no repositório (v0.11.0):** `app/src/test/.../PureLogicTest.java` cobre as regras críticas da lógica pura — escopo autorizado (subdomínio, curinga, CIDR, truque de sufixo), anti-falso-positivo (catch-all idêntico, arquivo distinto, HTML inconclusivo), chave estável/comparação do histórico e fingerprint/comparação de versões. Rode com `gradle testDebugUnitTest` (sem rede, sem Android).
 - **BLE ao redor (v0.10.0):** scan passivo de ~8s dos anúncios públicos Bluetooth Low Energy (nome, sinal/distância provável, conectável, serviços anunciados, pareado ou não) com leitura de risco por dispositivo — sem conectar, parear ou ler dados. Permissão `BLUETOOTH_SCAN` com `neverForLocation`.
 - **Escopo + termo de responsabilidade (v0.9.0):** registre os domínios/IPs autorizados (domínio cobre subdomínios; aceita `*.dominio`, IP e CIDR) e aceite o termo no cartão do topo. DNS e ataque **só rodam em alvo dentro do escopo** — fora da lista, o app recusa antes de qualquer sonda. Escopo, data do aceite e alvo entram no relatório como **trilha de auditoria** (base p/ empresas testarem homologação com responsabilidade registrada).
@@ -245,7 +250,7 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 - [x] Testes unitários da lógica pura no repositório (v0.11.0)
 - [ ] LLM local no aparelho (Gemma/MediaPipe) atrás da interface `AiAnalyzer`
 - [ ] Opção de API externa de IA com chave do usuário
-- [ ] Gráfico de score ao longo do tempo a partir do histórico
+- [x] Evolução do score por alvo a partir do histórico (sparkline) (v0.12.0)
 - [ ] Exportar relatório em PDF
 - [ ] Checagens DNS extras: DKIM (seletores comuns), TLSA/DANE, MTA-STS, BIMI
 - [ ] Identificação de fabricante por MAC (OUI) na rede local
