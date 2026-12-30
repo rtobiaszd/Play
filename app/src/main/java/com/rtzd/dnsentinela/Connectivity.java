@@ -4,6 +4,12 @@ import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanSettings;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelUuid;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
@@ -20,6 +26,8 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -71,6 +79,20 @@ public class Connectivity {
         public boolean risky;     // aberta ou WEP
     }
 
+    /** Dispositivo BLE visto em anúncio público (scan passivo, sem conectar). */
+    public static class BleDevice {
+        public String name;       // pode ser null (anúncio sem nome)
+        public String address;    // MAC (pode ser aleatório/rotativo no BLE)
+        public int rssiDbm;
+        public boolean connectable;
+        public boolean bonded;
+        public int serviceCount;  // UUIDs de serviço anunciados
+    }
+
+    public interface BleCallback {
+        void onResult(List<BleDevice> devices, String error);
+    }
+
     public static boolean hasPermission(Context ctx, String perm) {
         return ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
     }
@@ -80,7 +102,10 @@ public class Connectivity {
         List<String> p = new ArrayList<>();
         p.add(Manifest.permission.ACCESS_FINE_LOCATION);
         p.add(Manifest.permission.READ_PHONE_STATE);
-        if (Build.VERSION.SDK_INT >= 31) p.add(Manifest.permission.BLUETOOTH_CONNECT);
+        if (Build.VERSION.SDK_INT >= 31) {
+            p.add(Manifest.permission.BLUETOOTH_CONNECT);
+            p.add(Manifest.permission.BLUETOOTH_SCAN);
+        }
         return p.toArray(new String[0]);
     }
 
@@ -193,6 +218,96 @@ public class Connectivity {
             // sem localização: lista vazia, UI explica
         } catch (Exception ignored) {}
         return out;
+    }
+
+    /**
+     * Scan BLE passivo por alguns segundos: só escuta anúncios públicos,
+     * nunca conecta, pareia ou lê dados do dispositivo. Deduplica por
+     * endereço mantendo o sinal mais forte. Erro explicado em pt-BR.
+     */
+    public static void scanBle(Context ctx, int durationMs, BleCallback cb) {
+        try {
+            BluetoothManager bm = (BluetoothManager)
+                    ctx.getSystemService(Context.BLUETOOTH_SERVICE);
+            BluetoothAdapter adapter = bm == null ? null : bm.getAdapter();
+            if (adapter == null) { cb.onResult(null, "Bluetooth indisponível neste aparelho."); return; }
+            if (!adapter.isEnabled()) { cb.onResult(null, "Bluetooth desligado: ligue para procurar dispositivos BLE ao redor."); return; }
+            if (Build.VERSION.SDK_INT >= 31
+                    && !hasPermission(ctx, Manifest.permission.BLUETOOTH_SCAN)) {
+                cb.onResult(null, "O Android exige a permissão de procura Bluetooth (BLUETOOTH_SCAN). Permita e toque de novo.");
+                return;
+            }
+            if (Build.VERSION.SDK_INT < 31
+                    && !hasPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION)) {
+                cb.onResult(null, "Neste Android, procurar BLE exige permissão de localização. Permita e toque de novo.");
+                return;
+            }
+            BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
+            if (scanner == null) { cb.onResult(null, "Scanner BLE indisponível agora."); return; }
+            final Map<String, BleDevice> found = new LinkedHashMap<>();
+            final Handler handler = new Handler(Looper.getMainLooper());
+            final boolean[] done = {false};
+            ScanCallback callback = new ScanCallback() {
+                @Override public void onScanResult(int type, android.bluetooth.le.ScanResult r) {
+                    try {
+                        BluetoothDevice d = r.getDevice();
+                        String addr = d.getAddress();
+                        BleDevice prev = found.get(addr);
+                        if (prev != null && prev.rssiDbm >= r.getRssi()) return;
+                        BleDevice b = new BleDevice();
+                        b.address = addr;
+                        b.rssiDbm = r.getRssi();
+                        b.connectable = Build.VERSION.SDK_INT < 26 || r.isConnectable();
+                        try { b.bonded = d.getBondState() == BluetoothDevice.BOND_BONDED; }
+                        catch (SecurityException ignored) {}
+                        if (r.getScanRecord() != null) {
+                            b.name = r.getScanRecord().getDeviceName();
+                            List<ParcelUuid> uuids = r.getScanRecord().getServiceUuids();
+                            b.serviceCount = uuids == null ? 0 : uuids.size();
+                        }
+                        if (b.name == null || b.name.isEmpty()) {
+                            try { b.name = d.getName(); } catch (SecurityException ignored) {}
+                        }
+                        found.put(addr, b);
+                    } catch (Exception ignored) {}
+                }
+                @Override public void onScanFailed(int errorCode) {
+                    if (done[0]) return; done[0] = true;
+                    cb.onResult(null, "Scan BLE falhou (código " + errorCode
+                            + "). O Android limita scans frequentes; aguarde e tente de novo.");
+                }
+            };
+            ScanSettings settings = new ScanSettings.Builder()
+                    .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
+            scanner.startScan(null, settings, callback);
+            handler.postDelayed(() -> {
+                if (done[0]) return; done[0] = true;
+                try { scanner.stopScan(callback); } catch (Exception ignored) {}
+                List<BleDevice> out = new ArrayList<>(found.values());
+                Collections.sort(out, (a, b) -> b.rssiDbm - a.rssiDbm);
+                cb.onResult(out, null);
+            }, Math.max(2000, Math.min(durationMs, 15000)));
+        } catch (SecurityException e) {
+            cb.onResult(null, "Permissão Bluetooth negada para o scan BLE.");
+        } catch (Exception e) {
+            cb.onResult(null, "Não foi possível iniciar o scan BLE.");
+        }
+    }
+
+    /** Leitura de risco do anúncio BLE (puro/testável, sem conectar). */
+    public static String bleRiskLabel(BleDevice b) {
+        if (b.bonded) return "pareado com este aparelho";
+        if (b.connectable && (b.name == null || b.name.isEmpty()))
+            return "⚠️ conectável e sem nome: confira se é seu; dispositivo desconhecido aceitando conexão merece atenção";
+        if (b.connectable)
+            return "conectável e não pareado: só pareie se reconhecer o aparelho";
+        return "só anuncia (não conectável neste anúncio)";
+    }
+
+    public static String bleSignalLabel(int rssiDbm) {
+        if (rssiDbm >= -60) return "perto";
+        if (rssiDbm >= -80) return "médio";
+        return "longe/fraco";
     }
 
     // ------------------------------------------------------------ puros/testáveis
