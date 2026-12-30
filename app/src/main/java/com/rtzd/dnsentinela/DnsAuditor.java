@@ -36,6 +36,9 @@ public class DnsAuditor {
         public final Map<String, List<String>> records = new LinkedHashMap<>();
         public boolean dnssecValidated;      // flag AD na resposta DoH
         public String dmarc;                 // conteúdo do TXT de _dmarc (ou null)
+        public final Map<String,String> dkim = new LinkedHashMap<>(); // seletor -> TXT
+        public String mtaSts;                // TXT de _mta-sts (ou null)
+        public String tlsRpt;                // TXT de _smtp._tls (ou null)
         public Boolean openResolver;         // null = não testado
         public String openResolverTarget;
         public final List<String> errors = new ArrayList<>();
@@ -88,6 +91,30 @@ public class DnsAuditor {
         } catch (Exception e) {
             data.errors.add("Consulta DMARC falhou: " + friendly(e));
         }
+
+        // DKIM: seletores comuns (o seletor real é escolhido pelo provedor;
+        // não achar nenhum aqui não prova ausência — a UI/relatório diz isso).
+        for (String sel : new String[]{"default","google","selector1","selector2","k1","mail","dkim","s1","s2"}) {
+            try {
+                for (String a : parseAnswers(dohQuery(sel + "._domainkey." + domain, "TXT"))) {
+                    String clean = a.replace("\"", "").trim();
+                    if (clean.toLowerCase().contains("v=dkim1") || clean.toLowerCase().contains("p="))
+                        data.dkim.put(sel, clean);
+                }
+            } catch (Exception e) { /* seletor inexistente é normal */ }
+        }
+        try {
+            for (String a : parseAnswers(dohQuery("_mta-sts." + domain, "TXT"))) {
+                String clean = a.replace("\"", "").trim();
+                if (clean.toLowerCase().startsWith("v=stsv1")) data.mtaSts = clean;
+            }
+        } catch (Exception e) { data.errors.add("Consulta MTA-STS falhou: " + friendly(e)); }
+        try {
+            for (String a : parseAnswers(dohQuery("_smtp._tls." + domain, "TXT"))) {
+                String clean = a.replace("\"", "").trim();
+                if (clean.toLowerCase().startsWith("v=tlsrptv1")) data.tlsRpt = clean;
+            }
+        } catch (Exception e) { data.errors.add("Consulta TLS-RPT falhou: " + friendly(e)); }
 
         if (resolverIpOrNull != null && !resolverIpOrNull.trim().isEmpty()) {
             data.openResolverTarget = resolverIpOrNull.trim();
