@@ -77,6 +77,17 @@ cancelável):
 - **Plano de blindagem (v0.6.0):** o relatório ordena as correções por
   explorabilidade ("feche nesta ordem"), cada item com seu **reteste**
   para confirmar o fechamento na execução seguinte (antes/depois).
+- **Testes unitários no repositório (v0.11.0):** `app/src/test/.../PureLogicTest.java` cobre as regras críticas da lógica pura — escopo autorizado (subdomínio, curinga, CIDR, truque de sufixo), anti-falso-positivo (catch-all idêntico, arquivo distinto, HTML inconclusivo), chave estável/comparação do histórico e fingerprint/comparação de versões. Rode com `gradle testDebugUnitTest` (sem rede, sem Android).
+- **BLE ao redor (v0.10.0):** scan passivo de ~8s dos anúncios públicos Bluetooth Low Energy (nome, sinal/distância provável, conectável, serviços anunciados, pareado ou não) com leitura de risco por dispositivo — sem conectar, parear ou ler dados. Permissão `BLUETOOTH_SCAN` com `neverForLocation`.
+- **Escopo + termo de responsabilidade (v0.9.0):** registre os domínios/IPs autorizados (domínio cobre subdomínios; aceita `*.dominio`, IP e CIDR) e aceite o termo no cartão do topo. DNS e ataque **só rodam em alvo dentro do escopo** — fora da lista, o app recusa antes de qualquer sonda. Escopo, data do aceite e alvo entram no relatório como **trilha de auditoria** (base p/ empresas testarem homologação com responsabilidade registrada).
+- **E-mail anti-spoofing completo (v0.8.0):** além de SPF/DMARC, o auditor de DNS procura DKIM nos seletores comuns (chave revogada/curta sinalizada, com aviso de que o provedor pode usar outro seletor), MTA-STS e TLS-RPT.
+- **Histórico + comparação antes/depois (v0.7.0):** cada execução (DNS, rede
+  ou ataque) fica guardada **só no aparelho** (últimas 30, com botão de
+  limpar). Ao rodar de novo no mesmo alvo, o resultado e o relatório mostram
+  o que **✅ fechou**, o que **🔴 continua aberto** e o que é **🆕 novo**,
+  com a variação do score — a prova do reteste depois da correção. A
+  comparação usa chave estável por achado (rota/CVE preservados, versão
+  numérica ignorada), então atualizar o WordPress não finge achado novo.
 - **TLS:** certificado vencido/perto de vencer, emissor, cifra e handshake
   TLS 1.0/1.1 ainda aceito.
 - Cada hipótese tem veredito (confirmada/refutada/inconclusiva) e cada
@@ -161,6 +172,8 @@ app/src/main/java/com/rtzd/dnsentinela/
 ├── LocalAiAnalyzer.java   IA local heurística offline (MVP)
 ├── Finding.java           achado (severidade, impacto, correção)
 ├── ScanResult.java        resultado + score 0–100
+├── ScopeRegistry.java     escopo autorizado + termo (porta antes de testar)
+├── ScanHistory.java       histórico local + comparação antes/depois
 └── ReportBuilder.java     relatório Markdown
 ```
 
@@ -218,17 +231,21 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 - Scan de rede só enxerga quem responde na sub-rede /24 do Wi-Fi;
   aparelho silencioso/com firewall pode não aparecer. Confira também a
   lista DHCP do roteador.
-- Sem histórico de relatórios ainda (só o último), sem PDF.
+- Histórico guarda o resumo das execuções (score e achados) e o último
+  relatório completo; relatórios antigos completos e PDF ainda não.
 
 ## 🗺️ Roadmap
 
 - [x] Agente de ataque autorizado v1: hipóteses, bypass/exposição, fingerprint + CVEs, narrativa "como entrou" e reteste (v0.2.0)
 - [x] Cadeia de ataque correlacionada + priorização por explorabilidade (v0.3.0)
 - [x] Painel de conectividade, scanner sem Wi-Fi, cartões de dispositivos e modo homologação (v0.4.0)
-- [ ] Histórico + comparação entre execuções (fechou ou continua aberto)
+- [x] Histórico + comparação entre execuções (fechou ou continua aberto) (v0.7.0)
+- [x] Escopo registrado + termo de responsabilidade com trilha de auditoria (v0.9.0)
+- [x] Dispositivos BLE ao redor: scan passivo com risco por dispositivo (v0.10.0)
+- [x] Testes unitários da lógica pura no repositório (v0.11.0)
 - [ ] LLM local no aparelho (Gemma/MediaPipe) atrás da interface `AiAnalyzer`
 - [ ] Opção de API externa de IA com chave do usuário
-- [ ] Histórico de auditorias + comparação de score ao longo do tempo
+- [ ] Gráfico de score ao longo do tempo a partir do histórico
 - [ ] Exportar relatório em PDF
 - [ ] Checagens DNS extras: DKIM (seletores comuns), TLSA/DANE, MTA-STS, BIMI
 - [ ] Identificação de fabricante por MAC (OUI) na rede local
