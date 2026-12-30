@@ -9,6 +9,11 @@ import java.util.Locale;
 public class ReportBuilder {
 
     public static String build(ScanResult r, String engineName) {
+        return build(r, engineName, null);
+    }
+
+    /** comparisonText: comparação antes/depois (ScanHistory) ou null. */
+    public static String build(ScanResult r, String engineName, String comparisonText) {
         StringBuilder sb = new StringBuilder();
         String when = new SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.forLanguageTag("pt-BR"))
                 .format(new Date());
@@ -76,6 +81,12 @@ public class ReportBuilder {
                 sb.append("   - Reteste: ").append(f.retest).append("\n");
         }
         if (n == 1) sb.append("Nada urgente: mantenha monitoramento e boas práticas.\n");
+
+        if (comparisonText != null && !comparisonText.isEmpty()) {
+            sb.append("\n## Comparação antes/depois (histórico local)\n\n");
+            sb.append(comparisonText);
+            if (!comparisonText.endsWith("\n")) sb.append("\n");
+        }
 
         sb.append("\n---\nGerado pelo DNSentinela IA (MVP). Análise heurística local offline; "
                 + "não substitui auditoria profissional nem teste de intrusão autorizado.\n");
