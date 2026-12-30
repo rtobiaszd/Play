@@ -46,12 +46,16 @@ public class MainActivity extends Activity {
     private final AiAnalyzer analyzer = new LocalAiAnalyzer();
 
     private CheckBox authCheck;
+    private CheckBox termCheck;
+    private EditText scopeInput;
+    private TextView scopeStatus;
     private LinearLayout dnsSection, netSection, attackSection, reportSection;
     private Button tabDns, tabNet, tabAttack, tabReport;
     private EditText domainInput, resolverInput, attackInput;
     private TextView dnsStatus, dnsResult, netStatus, netResult, reportText, scoreView;
     private TextView attackLog, attackResult;
-    private TextView connPanel, visibleWifiResult;
+    private TextView connPanel, visibleWifiResult, bleResult;
+    private TextView historyView;
     private LinearLayout deviceCards;
     private CheckBox homologCheck;
     private ProgressBar netProgress;
@@ -89,6 +93,23 @@ public class MainActivity extends Activity {
         authCard.addView(authCheck);
         authCard.addView(text("Uso apenas defensivo: testes não destrutivos de configuração "
                 + "e exposição. Sem exploração, força bruta ou derrubada de serviço.", 12, MUTED, false));
+        authCard.addView(text("📜 Escopo autorizado registrado", 15, TEXT, true));
+        authCard.addView(text("Registre os domínios/IPs que são seus (ou com permissão do "
+                + "responsável), separados por vírgula. Domínio cobre subdomínios; aceita "
+                + "*.dominio, IP e CIDR. DNS e ataque só rodam em alvo dentro do escopo — "
+                + "fora da lista, o app recusa antes de qualquer sonda.", 12, MUTED, false));
+        scopeInput = input("ex.: meudominio.com.br, homolog.meudominio.com.br",
+                InputType.TYPE_TEXT_VARIATION_URI);
+        authCard.addView(scopeInput);
+        termCheck = new CheckBox(this);
+        termCheck.setText("Aceito o termo de responsabilidade: só testo sistemas meus ou "
+                + "autorizados, assumo a responsabilidade pelo uso e sei que escopo, aceite "
+                + "e execuções ficam registrados neste aparelho (trilha de auditoria).");
+        termCheck.setTextColor(TEXT);
+        termCheck.setTextSize(14);
+        authCard.addView(termCheck);
+        scopeStatus = text("", 12, ACCENT2, false);
+        authCard.addView(scopeStatus);
         root.addView(authCard);
 
         // Abas
@@ -126,8 +147,12 @@ public class MainActivity extends Activity {
 
         // Último relatório salvo
         SharedPreferences prefs = getSharedPreferences("dnsentinela", MODE_PRIVATE);
+        scopeInput.setText(prefs.getString("scope_v1", ""));
+        termCheck.setChecked(prefs.getLong("term_accepted_at", 0) > 0);
+        refreshScopeStatus();
         lastReport = prefs.getString("last_report", "");
         if (!lastReport.isEmpty()) reportText.setText(lastReport);
+        refreshHistoryView();
 
         setContentView(scroll);
     }
@@ -184,6 +209,17 @@ public class MainActivity extends Activity {
         s.addView(visibleButton);
         visibleWifiResult = monoText();
         s.addView(visibleWifiResult);
+
+        s.addView(text("Dispositivos Bluetooth/BLE ao redor", 16, TEXT, true));
+        s.addView(text("Scan passivo de ~8s: só escuta os anúncios públicos BLE (nome, "
+                + "sinal, conectável, serviços anunciados) — nunca conecta nem lê dados. "
+                + "Serve p/ reconhecer o que está ao redor e estranhar o desconhecido conectável.",
+                13, MUTED, false));
+        Button bleButton = primaryButton("Procurar dispositivos BLE");
+        bleButton.setOnClickListener(v -> runBleScan());
+        s.addView(bleButton);
+        bleResult = monoText();
+        s.addView(bleResult);
 
         s.addView(text("Dispositivos na rede local (Wi-Fi)", 18, TEXT, true));
         s.addView(text("Varre apenas a sub-rede privada do Wi-Fi atual (/24) e mostra cada "
@@ -261,6 +297,22 @@ public class MainActivity extends Activity {
         row.addView(copy, weight());
         s.addView(row);
 
+        s.addView(text("🕘 Histórico de execuções (antes/depois)", 16, TEXT, true));
+        s.addView(text("Cada execução fica guardada só neste aparelho. Ao rodar de novo "
+                + "no mesmo alvo, o resultado e o relatório mostram o que fechou, o que "
+                + "continua aberto e o que é novo — a prova do reteste após a correção.",
+                13, MUTED, false));
+        historyView = monoText();
+        s.addView(historyView);
+        Button clearHistory = primaryButton("Limpar histórico");
+        clearHistory.setOnClickListener(v -> {
+            getSharedPreferences("dnsentinela", MODE_PRIVATE)
+                    .edit().remove("scan_history_v1").apply();
+            refreshHistoryView();
+            toast("Histórico limpo.");
+        });
+        s.addView(clearHistory);
+
         reportText = monoText();
         reportText.setText("Nenhum relatório ainda. Rode uma auditoria de DNS ou de rede local.");
         s.addView(reportText);
@@ -273,7 +325,48 @@ public class MainActivity extends Activity {
             toast("Marque a confirmação de autorização antes de escanear.");
             return false;
         }
+        if (!termCheck.isChecked()) {
+            toast("Aceite o termo de responsabilidade no cartão de escopo antes de escanear.");
+            return false;
+        }
         return true;
+    }
+
+    /**
+     * Porta do escopo: DNS/ataque só em alvo registrado. Persiste escopo e
+     * aceite do termo (com data) p/ trilha de auditoria no relatório.
+     */
+    private boolean scopeGate(String target) {
+        java.util.List<String> entries = ScopeRegistry.parse(scopeInput.getText().toString());
+        if (entries.isEmpty()) {
+            toast("Registre seu escopo autorizado (domínios/IPs) no cartão do topo antes de testar.");
+            scopeStatus.setText("⚠️ Escopo vazio: registre seus domínios/IPs para liberar o teste.");
+            return false;
+        }
+        if (!ScopeRegistry.isInScope(entries, target)) {
+            toast("Alvo fora do escopo registrado — teste recusado. Se é seu, adicione ao escopo.");
+            scopeStatus.setText("⛔ " + target + " fora do escopo registrado: "
+                    + ScopeRegistry.serialize(entries));
+            return false;
+        }
+        SharedPreferences prefs = getSharedPreferences("dnsentinela", MODE_PRIVATE);
+        long termAt = prefs.getLong("term_accepted_at", 0);
+        if (termAt == 0) termAt = System.currentTimeMillis();
+        prefs.edit()
+                .putString("scope_v1", ScopeRegistry.serialize(entries))
+                .putLong("term_accepted_at", termAt)
+                .apply();
+        scopeInput.setText(ScopeRegistry.serialize(entries));
+        refreshScopeStatus();
+        return true;
+    }
+
+    private void refreshScopeStatus() {
+        if (scopeStatus == null) return;
+        java.util.List<String> entries = ScopeRegistry.parse(scopeInput.getText().toString());
+        scopeStatus.setText(entries.isEmpty()
+                ? "Nenhum escopo registrado ainda."
+                : "✅ Escopo registrado: " + ScopeRegistry.serialize(entries));
     }
 
     private void runDnsAudit() {
@@ -283,6 +376,7 @@ public class MainActivity extends Activity {
             toast("Domínio inválido. Ex.: meudominio.com.br");
             return;
         }
+        if (!scopeGate(domain)) return;
         final String resolver = resolverInput.getText().toString().trim();
         setBusy(true);
         dnsStatus.setText("Consultando DNS de " + domain + "…");
@@ -294,12 +388,12 @@ public class MainActivity extends Activity {
                         .collect(domain, resolver.isEmpty() ? null : resolver);
                 ScanResult result = new ScanResult("Auditoria de DNS", domain);
                 analyzer.analyzeDns(data, result);
-                final String report = ReportBuilder.build(result, analyzer.engineName());
                 runOnUiThread(() -> {
                     setBusy(false);
                     dnsStatus.setText("Concluído.");
-                    dnsResult.setText(dnsSummary(data) + renderResult(result));
-                    saveReport(report, result);
+                    String comparison = finishRun(result, analyzer.engineName());
+                    dnsResult.setText(dnsSummary(data) + renderResult(result)
+                            + "\n\n" + comparison);
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -337,14 +431,13 @@ public class MainActivity extends Activity {
                     }));
             ScanResult result = new ScanResult("Rede local (Wi-Fi)", net.subnetBase + "0/24");
             analyzer.analyzeNetwork(hosts, result);
-            final String report = ReportBuilder.build(result, analyzer.engineName());
             runOnUiThread(() -> {
                 setBusy(false);
                 netProgress.setVisibility(View.GONE);
                 netStatus.setText("Concluído: " + hosts.size() + " dispositivo(s) respondendo.");
                 renderDeviceCards(hosts);
-                netResult.setText(renderResult(result));
-                saveReport(report, result);
+                String comparison = finishRun(result, analyzer.engineName());
+                netResult.setText(renderResult(result) + "\n\n" + comparison);
             });
         }).start();
     }
@@ -356,6 +449,7 @@ public class MainActivity extends Activity {
             toast("Domínio inválido. Ex.: meudominio.com.br");
             return;
         }
+        if (!scopeGate(domain)) return;
         setBusy(true);
         attackCancelButton.setVisibility(View.VISIBLE);
         attackLog.setText("");
@@ -366,13 +460,12 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             ScanResult result = agent.run(domain, line ->
                     runOnUiThread(() -> attackLog.append(line + "\n")), homolog);
-            final String report = ReportBuilder.build(result, agent.engineName());
             runOnUiThread(() -> {
                 setBusy(false);
                 attackCancelButton.setVisibility(View.GONE);
                 currentAgent = null;
-                attackResult.setText(renderResult(result));
-                saveReport(report, result);
+                String comparison = finishRun(result, agent.engineName());
+                attackResult.setText(renderResult(result) + "\n\n" + comparison);
             });
         }).start();
     }
@@ -453,6 +546,36 @@ public class MainActivity extends Activity {
                 visibleWifiResult.setText(sb.toString());
             });
         }).start();
+    }
+
+    private void runBleScan() {
+        refreshConnectivity();
+        bleResult.setText("Procurando dispositivos BLE por ~8 segundos (só anúncios, sem conectar)…");
+        Connectivity.scanBle(this, 8000, (devices, error) -> runOnUiThread(() -> {
+            if (error != null) {
+                bleResult.setText(error);
+                requestPermissions(Connectivity.runtimePermissions(), 41);
+                return;
+            }
+            if (devices.isEmpty()) {
+                bleResult.setText("Nenhum anúncio BLE ouvido agora. Confira se o Bluetooth "
+                        + "está ligado e tente de novo perto dos seus aparelhos.");
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append(devices.size()).append(" dispositivo(s) BLE, do sinal mais forte p/ mais fraco:");
+            for (Connectivity.BleDevice b : devices) {
+                sb.append("\n• ")
+                  .append(b.name == null || b.name.isEmpty() ? "(sem nome)" : b.name)
+                  .append(" · ").append(b.rssiDbm).append(" dBm (")
+                  .append(Connectivity.bleSignalLabel(b.rssiDbm)).append(")")
+                  .append(b.connectable ? " · conectável" : " · não conectável")
+                  .append(" · ").append(b.serviceCount).append(" serviço(s) anunciado(s)")
+                  .append("\n   ").append(Connectivity.bleRiskLabel(b));
+            }
+            sb.append("\nEndereços BLE podem ser aleatórios/rotativos; nenhum dispositivo foi acessado.");
+            bleResult.setText(sb.toString());
+        }));
     }
 
     private void renderDeviceCards(java.util.List<NetworkScanner.HostInfo> hosts) {
@@ -543,15 +666,46 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
-    private void saveReport(String report, ScanResult result) {
+    /**
+     * Fecha uma execução: compara com a anterior do mesmo alvo (antes/depois),
+     * guarda no histórico local, monta e salva o relatório. Devolve o texto
+     * da comparação p/ mostrar junto do resultado.
+     */
+    private String finishRun(ScanResult result, String engineName) {
+        SharedPreferences prefs = getSharedPreferences("dnsentinela", MODE_PRIVATE);
+        java.util.List<ScanHistory.Entry> entries =
+                ScanHistory.deserialize(prefs.getString("scan_history_v1", ""));
+        ScanHistory.Entry current =
+                ScanHistory.fromResult(result, System.currentTimeMillis());
+        ScanHistory.Entry previous =
+                ScanHistory.latestFor(entries, result.kind, result.target);
+        String comparison = ScanHistory.comparisonText(previous == null
+                ? null : ScanHistory.compare(previous, current));
+        entries = ScanHistory.appendCapped(entries, current);
+        String report = ReportBuilder.build(result, engineName, comparison)
+                + ScopeRegistry.auditSection(
+                        ScopeRegistry.parse(prefs.getString("scope_v1", "")),
+                        prefs.getLong("term_accepted_at", 0), result.target);
         lastReport = report;
         reportText.setText(report);
         scoreView.setText("Score " + result.score() + "/100 — " + result.scoreLabel()
                 + "  (" + result.target + ")");
         scoreView.setTextColor(result.score() >= 75 ? ACCENT
                 : result.score() >= 55 ? Color.parseColor("#FACC15") : DANGER);
-        getSharedPreferences("dnsentinela", MODE_PRIVATE)
-                .edit().putString("last_report", report).apply();
+        prefs.edit()
+                .putString("last_report", report)
+                .putString("scan_history_v1", ScanHistory.serialize(entries))
+                .apply();
+        refreshHistoryView();
+        return comparison;
+    }
+
+    private void refreshHistoryView() {
+        if (historyView == null) return;
+        java.util.List<ScanHistory.Entry> entries = ScanHistory.deserialize(
+                getSharedPreferences("dnsentinela", MODE_PRIVATE)
+                        .getString("scan_history_v1", ""));
+        historyView.setText(ScanHistory.historySummary(entries));
     }
 
     private void shareReport() {
