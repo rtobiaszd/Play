@@ -33,6 +33,10 @@ public class LocalAiAnalyzer implements AiAnalyzer {
         r.facts.add("DNSSEC validado (flag AD): " + (d.dnssecValidated ? "sim" : "não"));
         for (String t : txt) r.facts.add("TXT: " + t);
         if (d.dmarc != null) r.facts.add("DMARC: " + d.dmarc);
+        for (java.util.Map.Entry<String,String> e : d.dkim.entrySet())
+            r.facts.add("DKIM (" + e.getKey() + "): publicado");
+        if (d.mtaSts != null) r.facts.add("MTA-STS: " + d.mtaSts);
+        if (d.tlsRpt != null) r.facts.add("TLS-RPT: " + d.tlsRpt);
         if (d.openResolver != null) {
             r.facts.add("Resolvedor testado: " + d.openResolverTarget
                     + " → " + (d.openResolver ? "ABERTO (responde recursão)" : "fechado"));
@@ -161,6 +165,52 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                         "Sem rua você não enxerga quem tenta falsificar seu domínio.",
                         "Adicione rua=mailto:dmarc@" + d.domain + " ao DMARC.", 3);
             }
+        }
+
+        // DKIM / MTA-STS / TLS-RPT (vetor e-mail)
+        if (d.dkim.isEmpty()) {
+            if (sendsMail) add(r, Finding.Severity.MEDIO, "DKIM não encontrado nos seletores comuns",
+                    "Nenhum TXT v=DKIM1 em default/google/selector1/selector2/k1/mail/dkim/s1/s2._domainkey." + d.domain + ".",
+                    "Sem DKIM alinhado, o DMARC depende só do SPF e e-mail legítimo pode cair em spam; falsificação fica mais fácil. Atenção: seu provedor pode usar um seletor com outro nome — confira no painel dele antes de concluir.",
+                    "Ative DKIM no provedor de e-mail e publique o TXT do seletor indicado por ele; depois avance o DMARC para p=reject.", 8);
+        } else {
+            for (java.util.Map.Entry<String,String> e : d.dkim.entrySet()) {
+                String v = e.getValue(); String low = v.toLowerCase(Locale.ROOT);
+                int pi = low.indexOf("p=");
+                String key = pi >= 0 ? v.substring(pi + 2).split(";")[0].trim() : "";
+                if (key.isEmpty()) {
+                    add(r, Finding.Severity.ALTO, "DKIM revogado/vazio (seletor " + e.getKey() + ")",
+                            "TXT DKIM com p= vazio em " + e.getKey() + "._domainkey." + d.domain + ".",
+                            "Chave revogada: e-mails assinados com esse seletor falham na verificação.",
+                            "Se o seletor não é mais usado, remova-o; se é, republica a chave pública correta do provedor.", 10);
+                } else if (key.length() < 200) {
+                    add(r, Finding.Severity.MEDIO, "DKIM com chave curta (seletor " + e.getKey() + ")",
+                            "Chave pública curta (" + key.length() + " caracteres base64), provável RSA 1024 ou menor.",
+                            "Chave DKIM curta pode ser fatorada, permitindo assinar e-mail falso como seu domínio.",
+                            "Gere chave RSA 2048 no provedor e rotacione o seletor.", 8);
+                } else {
+                    add(r, Finding.Severity.INFO, "DKIM publicado (seletor " + e.getKey() + ")",
+                            "Chave pública presente (" + key.length() + " caracteres base64).",
+                            "E-mail assinado pode ser verificado e alinhado ao DMARC.",
+                            "Rotacione a chave periodicamente e ao trocar de provedor.", 0);
+                }
+            }
+        }
+        if (sendsMail && d.mtaSts == null) {
+            add(r, Finding.Severity.BAIXO, "Sem MTA-STS",
+                    "Nenhum TXT v=STSv1 em _mta-sts." + d.domain + ".",
+                    "Sem MTA-STS, um atacante pode forçar rebaixamento para SMTP sem TLS e interceptar e-mail em trânsito.",
+                    "Publique _mta-sts TXT (v=STSv1; id=...) e a política em https://mta-sts." + d.domain + "/.well-known/mta-sts.txt com mode: enforce.", 4);
+        } else if (d.mtaSts != null) {
+            add(r, Finding.Severity.INFO, "MTA-STS publicado", d.mtaSts,
+                    "Remetentes são instruídos a exigir TLS ao entregar para seus MX.",
+                    "Mantenha a política HTTPS coerente com os MX atuais.", 0);
+        }
+        if (sendsMail && d.tlsRpt == null) {
+            add(r, Finding.Severity.BAIXO, "Sem TLS-RPT",
+                    "Nenhum TXT v=TLSRPTv1 em _smtp._tls." + d.domain + ".",
+                    "Sem TLS-RPT você não recebe relatórios de falhas de TLS na entrega de e-mail.",
+                    "Publique _smtp._tls TXT: v=TLSRPTv1; rua=mailto:tlsrpt@" + d.domain, 3);
         }
 
         // TXT expostos sensíveis
