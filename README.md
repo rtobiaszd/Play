@@ -57,6 +57,26 @@ cancelável):
   (ex.: Tomcat Ghostcat, jQuery antigo, IIS sem suporte, patch do
   Next.js CVE-2025-29927). Enumeração ampla de superfície, prova mínima:
   só status HTTP, sem baixar conteúdo e **sem testar senha**.
+- **Anti-falso-positivo nas rotas 200 (v0.6.0):** site catch-all/SPA ou
+  com página de erro customizada (soft-404) responde 200 para qualquer
+  caminho — status sozinho não vira mais achado. Cada rota 200 é comparada
+  pelos **metadados do HEAD** (Content-Type, tamanho, ETag — corpo nunca
+  lido, conteúdo sensível nunca baixado) com duas linhas de base de rotas
+  inexistentes: indistinguível da página genérica = falso positivo
+  descartado e explicado; arquivo sensível respondendo `text/html` =
+  inconclusivo para conferência manual; resposta distinta e compatível =
+  exposição confirmada, mesmo em site catch-all. Mais rotas genéricas:
+  `.env.production`, `.htpasswd`, `db.sql`/`dump.sql`, `config.json`,
+  `.aws/credentials`, `wp-config.php`, `/admin`.
+- **Identidade do servidor (v0.6.0):** IPs IPv4/IPv6 que atendem o domínio
+  (principal + secundários e alias `www`) e registro público via
+  **WHOIS/RDAP** (registrador, registro/expiração, última alteração,
+  status/trava de transferência, nameservers) — para conferir se domínio
+  e IPs são mesmo os seus e se nada foi alterado sem você saber. Nenhum
+  dado pessoal de registrante é coletado.
+- **Plano de blindagem (v0.6.0):** o relatório ordena as correções por
+  explorabilidade ("feche nesta ordem"), cada item com seu **reteste**
+  para confirmar o fechamento na execução seguinte (antes/depois).
 - **TLS:** certificado vencido/perto de vencer, emissor, cifra e handshake
   TLS 1.0/1.1 ainda aceito.
 - Cada hipótese tem veredito (confirmada/refutada/inconclusiva) e cada
