@@ -37,6 +37,10 @@ public class LocalAiAnalyzer implements AiAnalyzer {
             r.facts.add("DKIM (" + e.getKey() + "): publicado");
         if (d.mtaSts != null) r.facts.add("MTA-STS: " + d.mtaSts);
         if (d.tlsRpt != null) r.facts.add("TLS-RPT: " + d.tlsRpt);
+        for (String t : d.tlsaWeb) r.facts.add("TLSA web (_443._tcp): " + t);
+        for (java.util.Map.Entry<String,List<String>> e : d.tlsaMail.entrySet())
+            for (String t : e.getValue()) r.facts.add("TLSA e-mail (_25._tcp." + e.getKey() + "): " + t);
+        if (d.bimi != null) r.facts.add("BIMI: " + d.bimi);
         if (d.openResolver != null) {
             r.facts.add("Resolvedor testado: " + d.openResolverTarget
                     + " → " + (d.openResolver ? "ABERTO (responde recursão)" : "fechado"));
@@ -211,6 +215,63 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                     "Nenhum TXT v=TLSRPTv1 em _smtp._tls." + d.domain + ".",
                     "Sem TLS-RPT você não recebe relatórios de falhas de TLS na entrega de e-mail.",
                     "Publique _smtp._tls TXT: v=TLSRPTv1; rua=mailto:tlsrpt@" + d.domain, 3);
+        }
+
+        // DANE/TLSA + BIMI (v0.14.0)
+        java.util.List<String> allTlsa = new java.util.ArrayList<>(d.tlsaWeb);
+        for (List<String> v : d.tlsaMail.values()) allTlsa.addAll(v);
+        if (!allTlsa.isEmpty()) {
+            boolean malformed = false, fullCert = false;
+            for (String t : allTlsa) {
+                int[] p = DnsTrust.parseTlsa(t);
+                if (p == null) malformed = true;
+                else if (p[2] == 0) fullCert = true;
+            }
+            if (malformed) add(r, Finding.Severity.MEDIO, "Registro TLSA malformado",
+                    "TLSA fora do formato RFC 6698 (uso/seletor/matching/hex): " + allTlsa.get(0),
+                    "Quem valida DANE pode recusar a conexão (e-mail devolvido/site inacessível p/ validadores).",
+                    "Corrija p/ ex. '3 1 1 <SHA-256 da chave pública>' e confira com um validador DANE antes de publicar.", 8);
+            else if (!d.dnssecValidated) add(r, Finding.Severity.MEDIO, "DANE/TLSA sem DNSSEC validado",
+                    allTlsa.size() + " registro(s) TLSA publicado(s), mas a zona não validou DNSSEC (sem flag AD).",
+                    "Sem DNSSEC o TLSA pode ser forjado junto com o resto do DNS: o DANE vira enfeite e não amarra o certificado de verdade.",
+                    "Ative DNSSEC (DS no registrador) — é pré-requisito do DANE; depois rode de novo p/ confirmar.", 8);
+            else add(r, Finding.Severity.INFO, "DANE/TLSA publicado com DNSSEC",
+                    allTlsa.size() + " registro(s) TLSA (" + DnsTrust.tlsaUsageLabel(DnsTrust.parseTlsa(allTlsa.get(0))[0]) + ").",
+                    "Validadores DANE só aceitam o certificado amarrado no DNS: troca de certificado por atacante é detectada.",
+                    "Atualize o TLSA ANTES de trocar o certificado/chave, senão o serviço quebra p/ validadores.", 0);
+            if (fullCert && !malformed) add(r, Finding.Severity.BAIXO, "TLSA com matching type 0 (certificado inteiro)",
+                    "Matching type 0 publica o certificado completo no DNS.",
+                    "Qualquer renovação de certificado exige republicar o TLSA junto, senão DANE quebra; registro fica enorme.",
+                    "Prefira '3 1 1' (SHA-256 da chave pública/SPKI): sobrevive à renovação com a mesma chave.", 3);
+        } else if (sendsMail) {
+            add(r, Finding.Severity.INFO, "Sem DANE/TLSA nos MX",
+                    "Nenhum TLSA em _25._tcp dos servidores MX (nem _443._tcp do site).",
+                    "Não é falha: MTA-STS já cobre parte do risco. DANE é a camada extra que amarra o certificado do MX ao DNS (exige DNSSEC).",
+                    "Se o provedor suportar DANE e sua zona tiver DNSSEC, publique TLSA nos MX; senão, mantenha MTA-STS enforce.", 0);
+        }
+        if (d.bimi != null) {
+            String logo = DnsTrust.bimiTag(d.bimi, "l");
+            String vmc = DnsTrust.bimiTag(d.bimi, "a");
+            if (logo == null) add(r, Finding.Severity.MEDIO, "BIMI sem logotipo (l= vazio/ausente)",
+                    d.bimi,
+                    "Sem l= apontando p/ o SVG, nenhum provedor exibe o logotipo: registro inútil.",
+                    "Publique l=https://.../logo.svg (SVG Tiny PS, quadrado) ou remova o BIMI.", 6);
+            else if (!DnsTrust.dmarcStrongForBimi(d.dmarc)) add(r, Finding.Severity.MEDIO, "BIMI publicado mas DMARC fraco p/ exibir",
+                    "BIMI presente, DMARC " + (d.dmarc == null ? "ausente" : "sem p=quarantine/reject") + ".",
+                    "Provedores só exibem o logotipo BIMI com DMARC em quarentena/reject: hoje ele não aparece p/ ninguém.",
+                    "Avance o DMARC p/ p=quarantine e depois p=reject (com relatórios rua limpos) p/ destravar o BIMI.", 6);
+            else if (vmc == null) add(r, Finding.Severity.BAIXO, "BIMI sem certificado VMC/CMC (a= ausente)",
+                    d.bimi,
+                    "DMARC forte destrava o BIMI, mas Gmail e outros exigem VMC/CMC (a=) p/ exibir o logotipo.",
+                    "Se o logotipo na caixa de entrada importa, emita VMC/CMC e publique a=https://.../vmc.pem.", 3);
+            else add(r, Finding.Severity.INFO, "BIMI completo (logo + VMC, DMARC forte)", d.bimi,
+                    "Logotipo verificado elegível p/ exibição nos provedores que suportam BIMI.",
+                    "Renove o VMC antes de vencer e mantenha o SVG acessível em HTTPS.", 0);
+        } else if (sendsMail && DnsTrust.dmarcStrongForBimi(d.dmarc)) {
+            add(r, Finding.Severity.INFO, "DMARC forte: BIMI já pode ser publicado",
+                    "DMARC em quarentena/reject e nenhum default._bimi encontrado.",
+                    "O pré-requisito difícil (DMARC forte) já está feito: BIMI mostraria seu logotipo verificado na caixa de entrada, contra imitação visual.",
+                    "Opcional: publique default._bimi TXT 'v=BIMI1; l=https://.../logo.svg; a=https://.../vmc.pem'.", 0);
         }
 
         // TXT expostos sensíveis
