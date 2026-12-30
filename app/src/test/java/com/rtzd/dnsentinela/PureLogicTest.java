@@ -166,4 +166,16 @@ public class PureLogicTest {
                     new ScanHistory.Entry("dns", "a.com", i, 50));
         assertEquals(ScanHistory.MAX_ENTRIES, many.size());
     }
+
+    @Test public void pdfWrapPreservaConteudoEIndentacao() {
+        String longLine = "  - " + "palavra ".repeat(30).trim();
+        java.util.List<String> wrapped = PdfExporter.wrapLines(
+                "# Título\ncurta\n" + longLine, 40);
+        assertEquals("# Título", wrapped.get(0));
+        assertEquals("curta", wrapped.get(1));
+        for (String l : wrapped) assertTrue(l.length() <= 44);
+        String joined = String.join(" ", wrapped);
+        assertTrue(joined.contains("palavra palavra"));
+        assertEquals(0, PdfExporter.wrapLines(null, 40).size());
+    }
 }
