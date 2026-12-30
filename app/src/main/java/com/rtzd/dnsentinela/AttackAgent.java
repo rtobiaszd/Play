@@ -64,7 +64,7 @@ public class AttackAgent {
     private volatile boolean cancelled = false;
     private List<StackFingerprint.Hit> stackHits = new ArrayList<>();
     private int requests = 0;
-    private static final int MAX_REQUESTS = 80;
+    private static final int MAX_REQUESTS = 90;
     private static final int TIMEOUT_MS = 6000;
     private static final int PAUSE_MS = 120;
 
@@ -72,7 +72,7 @@ public class AttackAgent {
     public boolean isCancelled() { return cancelled; }
 
     public String engineName() {
-        return "Agente de ataque autorizado v2 multi-stack (heurístico local offline, prova segura sem dano)";
+        return "Agente de ataque autorizado v3 multi-stack + anti-falso-positivo + identidade do servidor (heurístico local offline, prova segura sem dano)";
     }
 
     // ------------------------------------------------------------ orquestrador
@@ -101,6 +101,12 @@ public class AttackAgent {
             r.facts.add("Ambiente: homologação (declarado pelo usuário) — escopo " + domain
                     + ", intensidade controlada, sondas reais com prova segura.");
         }
+
+        // 0) Identidade do servidor: IPs (principal + secundários) e
+        // WHOIS/RDAP público — o domínio/IPs são mesmo os esperados?
+        step(progress, "🪪 Identidade do servidor: IPs do domínio e registro WHOIS/RDAP…");
+        for (String f : ServerIdentity.collect(domain)) r.facts.add(f);
+        if (cancelled) return finish(r, verdicts, progress);
 
         // 1) Reconhecimento HTTPS
         step(progress, "🔎 Hipótese 1 — superfície web: o que o servidor entrega e revela?");
@@ -430,15 +436,28 @@ public class AttackAgent {
     // ------------------------------------------------------------ rotas expostas
     private void probeExposedRoutes(String domain, ScanResult r,
                                     List<String> verdicts, Progress progress) {
-        // Linha de base: rota inexistente. Se ela voltar 200, o site é
-        // "catch-all" (SPA) e 200 nas outras rotas não prova exposição.
-        Probe baseline = probe("https://" + domain + "/dnsentinela-rota-inexistente-404check",
-                "HEAD", false, false);
-        boolean catchAll = baseline != null && baseline.status == 200;
-        if (catchAll) {
-            verdicts.add("Rotas expostas: INCONCLUSIVO — o site responde 200 até para rota inexistente (catch-all/SPA), então status sozinho não prova exposição");
-            r.facts.add("Linha de base: rota inexistente retornou 200 (catch-all) — sondagem de rotas inconclusiva");
+        // Linhas de base anti-falso-positivo (v0.6.0): duas rotas que
+        // sabidamente não existem. Cada rota 200 é comparada pelos
+        // METADADOS (tipo/tamanho/ETag do HEAD, corpo nunca lido) com
+        // essa página genérica — catch-all/SPA/soft-404 não vira mais
+        // achado falso, e exposição real continua confirmada mesmo em
+        // site catch-all quando a resposta é distinta da genérica.
+        List<RouteValidator.Meta> baselines = new ArrayList<>();
+        String stamp = Long.toString(System.nanoTime(), 36);
+        for (String suffix : new String[]{"a", "b"}) {
+            Probe b = probe("https://" + domain
+                    + "/dnsentinela-inexistente-" + stamp + suffix, "HEAD", false, false);
+            if (b != null) {
+                baselines.add(metaOf(b));
+                r.facts.add("Linha de base anti-falso-positivo " + suffix
+                        + " (rota inexistente) → " + metaOf(b).describe());
+            }
+            if (cancelled) return;
         }
+        boolean catchAll = false;
+        for (RouteValidator.Meta b : baselines) if (b.status == 200) catchAll = true;
+        if (catchAll)
+            verdicts.add("Site catch-all/soft-404 detectado (rota inexistente responde 200): cada rota 200 será validada pelos metadados antes de virar achado");
 
         // Enumeração ampla de superfície por stack (v0.5.0): rotas
         // típicas da(s) tecnologia(s) detectada(s) — ou conjunto amplo
@@ -457,13 +476,29 @@ public class AttackAgent {
             if (p == null) continue;
             r.facts.add("Rota " + route.path + " [" + route.stack + "] → HTTP " + p.status
                     + (p.location != null ? " → " + p.location : ""));
-            if (p.status == 200 && !catchAll) {
+            RouteValidator.Result validation = p.status == 200
+                    ? RouteValidator.classify(route.kind, route.path, metaOf(p), baselines)
+                    : null;
+            if (validation != null
+                    && validation.verdict != RouteValidator.Verdict.CONFIRMED) {
+                // 200 que não prova exposição: fato explicado, não achado.
+                r.facts.add("Rota " + route.path + " respondeu 200, mas "
+                        + (validation.verdict == RouteValidator.Verdict.FALSE_POSITIVE
+                            ? "é FALSO POSITIVO provável" : "ficou INCONCLUSIVA")
+                        + ": " + validation.reason);
+                verdicts.add("Rota " + route.path + ": 200 "
+                        + (validation.verdict == RouteValidator.Verdict.FALSE_POSITIVE
+                            ? "descartado como falso positivo (catch-all/soft-404)"
+                            : "inconclusivo — confira manualmente"));
+            }
+            if (p.status == 200 && validation != null
+                    && validation.verdict == RouteValidator.Verdict.CONFIRMED) {
                 switch (route.kind) {
                     case SENSITIVE:
                         verdicts.add("Exposição: CONFIRMADA — " + route.path + " responde 200 sem autenticação");
                         add(r, Finding.Severity.CRITICO,
                                 "Arquivo sensível exposto: " + route.path,
-                                "HEAD https://" + domain + route.path + " retornou HTTP 200 sem autenticação (" + route.label + ", stack " + route.stack + "). O conteúdo NÃO foi baixado (prova mínima, só o status).",
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 sem autenticação (" + route.label + ", stack " + route.stack + "). O conteúdo NÃO foi baixado (prova mínima, só metadados do HEAD). Validação anti-falso-positivo: " + validation.reason + ".",
                                 route.label + " público pode entregar senhas de banco, chaves de API, dependências/versões e código-fonte para qualquer visitante — entrada direta, sem precisar de exploit.",
                                 "Bloqueie o acesso web a esse caminho no servidor, tire o arquivo da pasta pública e ROTACIONE qualquer segredo que já esteve exposto.",
                                 30,
@@ -474,7 +509,7 @@ public class AttackAgent {
                         verdicts.add("Debug/health interno exposto: CONFIRMADO — " + route.path + " responde 200");
                         add(r, Finding.Severity.ALTO,
                                 "Endpoint de debug/interno exposto: " + route.path,
-                                "HEAD https://" + domain + route.path + " retornou HTTP 200 sem autenticação (" + route.label + ", stack " + route.stack + "). Corpo não lido.",
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 sem autenticação (" + route.label + ", stack " + route.stack + "). Corpo não lido. Validação anti-falso-positivo: " + validation.reason + ".",
                                 "Endpoints de debug/internos vazam variáveis de ambiente, rotas, métricas e às vezes memória do processo — mapa completo para o próximo passo do ataque.",
                                 "Desligue debug em produção ou restrinja " + route.path + " por IP/VPN/autenticação forte; exponha só um /health simples, se precisar.",
                                 18,
@@ -485,7 +520,7 @@ public class AttackAgent {
                         verdicts.add("Painel exposto: CONFIRMADO — " + route.path + " responde 200 sem pedir autenticação nesta sondagem");
                         add(r, Finding.Severity.ALTO,
                                 "Painel administrativo acessível: " + route.path,
-                                "HEAD https://" + domain + route.path + " retornou HTTP 200 (sem redirecionar para login nesta sondagem; " + route.label + "). Nenhuma credencial foi testada.",
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 (sem redirecionar para login nesta sondagem; " + route.label + "). Nenhuma credencial foi testada. Validação anti-falso-positivo: " + validation.reason + ".",
                                 route.label + " aberto para a internet é alvo permanente de força bruta e de falhas conhecidas do painel.",
                                 "Restrinja o painel por IP/VPN ou coloque atrás de autenticação forte com 2FA; mantenha o painel atualizado.",
                                 15,
@@ -496,7 +531,7 @@ public class AttackAgent {
                         verdicts.add("Documentação de API exposta: " + route.path + " responde 200");
                         add(r, Finding.Severity.MEDIO,
                                 "Documentação/endpoint de API exposto: " + route.path,
-                                "HEAD https://" + domain + route.path + " retornou HTTP 200 (" + route.label + "). Corpo não lido; nenhuma chamada de API foi feita.",
+                                "HEAD https://" + domain + route.path + " retornou HTTP 200 (" + route.label + "). Corpo não lido; nenhuma chamada de API foi feita. Validação anti-falso-positivo: " + validation.reason + ".",
                                 "Swagger/OpenAPI/GraphQL públicos entregam o mapa completo da API (rotas, parâmetros, modelos) e encurtam o caminho para achar endpoint sem autenticação. GraphQL com introspecção ligada em produção agrava isso.",
                                 "Se a API não é pública, desligue docs/introspecção em produção ou exija autenticação; se é pública, garanta que nenhum endpoint sensível apareça sem auth.",
                                 8,
@@ -525,7 +560,10 @@ public class AttackAgent {
         // security.txt: boa prática (contato para reporte de falha).
         if (!cancelled) {
             Probe sec = probe("https://" + domain + "/.well-known/security.txt", "HEAD", false, false);
-            if (sec != null && sec.status == 200 && !catchAll)
+            if (sec != null && sec.status == 200
+                    && RouteValidator.classify(StackFingerprint.Kind.SENSITIVE,
+                            "/.well-known/security.txt", metaOf(sec), baselines).verdict
+                            == RouteValidator.Verdict.CONFIRMED)
                 r.facts.add("Boa prática: /.well-known/security.txt presente");
             else
                 r.facts.add("Sem /.well-known/security.txt (opcional: canal para pesquisadores reportarem falhas)");
@@ -541,9 +579,18 @@ public class AttackAgent {
         final Map<String, String> headers = new LinkedHashMap<>();
         final List<String> cookies = new ArrayList<>();
         final List<String> redirects = new ArrayList<>();
+        long contentLength = -1;
+        String contentType;
+        String etag;
+        String lastModified;
         Date certNotAfter;
         String certIssuer;
         String cipher;
+    }
+
+    private RouteValidator.Meta metaOf(Probe p) {
+        return new RouteValidator.Meta(p.status, p.contentType,
+                p.contentLength, p.etag, p.lastModified);
     }
 
     private Probe probe(String url, String method, boolean followRedirects, boolean readBody) {
@@ -560,11 +607,15 @@ public class AttackAgent {
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method);
                 conn.setRequestProperty("User-Agent",
-                        "DNSentinelaIA/0.5 (simulacao de ataque autorizado, prova segura)");
+                        "DNSentinelaIA/0.6 (simulacao de ataque autorizado, prova segura)");
                 Probe p = new Probe();
                 p.status = conn.getResponseCode();
                 p.finalUrl = current;
                 p.location = conn.getHeaderField("Location");
+                p.contentLength = conn.getContentLengthLong();
+                p.contentType = conn.getContentType();
+                p.etag = conn.getHeaderField("ETag");
+                p.lastModified = conn.getHeaderField("Last-Modified");
                 for (Map.Entry<String, List<String>> e : conn.getHeaderFields().entrySet()) {
                     if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) continue;
                     String key = e.getKey().toLowerCase(Locale.ROOT);
