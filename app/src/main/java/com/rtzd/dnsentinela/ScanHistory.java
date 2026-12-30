@@ -224,6 +224,57 @@ public class ScanHistory {
         }
     }
 
+    /**
+     * Evolução do score por tipo+alvo (v0.12.0): para cada alvo com 2+
+     * execuções, uma linha do tempo em blocos (sparkline ▁▂▃▄▅▆▇█, escala
+     * fixa 0–100 p/ não exagerar variação pequena), primeira → última,
+     * melhor/pior e achados acionáveis na última. É a leitura rápida de
+     * "está melhorando?" p/ quem corrige e retesta — sem gráfico externo,
+     * só com o histórico local já guardado.
+     */
+    public static String trendText(List<Entry> entries) {
+        Map<String, List<Entry>> byTarget = new LinkedHashMap<>();
+        for (Entry e : entries) {
+            String key = e.kind + " · " + e.target;
+            byTarget.computeIfAbsent(key, k -> new ArrayList<>()).add(e);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, List<Entry>> g : byTarget.entrySet()) {
+            List<Entry> runs = g.getValue();
+            if (runs.size() < 2) continue;
+            runs.sort((a, b) -> Long.compare(a.timestamp, b.timestamp));
+            Entry first = runs.get(0), last = runs.get(runs.size() - 1);
+            int best = Integer.MIN_VALUE, worst = Integer.MAX_VALUE;
+            for (Entry e : runs) {
+                best = Math.max(best, e.score);
+                worst = Math.min(worst, e.score);
+            }
+            int delta = last.score - first.score;
+            if (sb.length() == 0)
+                sb.append("📈 Evolução do score por alvo (escala 0–100):\n");
+            sb.append("• ").append(g.getKey()).append("\n   ")
+                    .append(sparkline(runs)).append("  ")
+                    .append(first.score).append(" → ").append(last.score)
+                    .append("/100 (").append(delta > 0 ? "+" + delta : String.valueOf(delta))
+                    .append(") em ").append(runs.size()).append(" execuções")
+                    .append(" · melhor ").append(best).append(" · pior ").append(worst)
+                    .append(" · ").append(last.openCount())
+                    .append(" achado(s) acionável(is) na última\n");
+        }
+        return sb.toString();
+    }
+
+    /** Sparkline em blocos Unicode, escala fixa 0–100. */
+    static String sparkline(List<Entry> runs) {
+        String blocks = "▁▂▃▄▅▆▇█";
+        StringBuilder sb = new StringBuilder();
+        for (Entry e : runs) {
+            int clamped = Math.max(0, Math.min(100, e.score));
+            sb.append(blocks.charAt(Math.min(7, clamped * 8 / 101)));
+        }
+        return sb.toString();
+    }
+
     /** Resumo do histórico p/ a aba Relatório (mais recente primeiro). */
     public static String historySummary(List<Entry> entries) {
         if (entries.isEmpty())
@@ -232,6 +283,8 @@ public class ScanHistory {
         List<Entry> sorted = new ArrayList<>(entries);
         sorted.sort((a, b) -> Long.compare(b.timestamp, a.timestamp));
         StringBuilder sb = new StringBuilder();
+        String trend = trendText(entries);
+        if (!trend.isEmpty()) sb.append(trend).append("\n");
         sb.append(sorted.size()).append(" execução(ões) guardada(s) neste aparelho "
                 + "(máx. ").append(MAX_ENTRIES).append("):\n");
         for (Entry e : sorted) {
