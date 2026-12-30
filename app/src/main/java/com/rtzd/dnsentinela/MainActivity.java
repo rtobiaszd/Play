@@ -296,6 +296,9 @@ public class MainActivity extends Activity {
         row.addView(share, weight());
         row.addView(copy, weight());
         s.addView(row);
+        Button pdf = primaryButton("📄 Exportar PDF");
+        pdf.setOnClickListener(v -> exportPdf());
+        s.addView(pdf);
 
         s.addView(text("🕘 Histórico de execuções (antes/depois)", 16, TEXT, true));
         s.addView(text("Cada execução fica guardada só neste aparelho. Ao rodar de novo "
@@ -715,6 +718,39 @@ public class MainActivity extends Activity {
         send.putExtra(Intent.EXTRA_SUBJECT, "DNSentinela IA — Relatório de auditoria");
         send.putExtra(Intent.EXTRA_TEXT, lastReport);
         startActivity(Intent.createChooser(send, "Compartilhar relatório"));
+    }
+
+    private static final int REQ_CREATE_PDF = 4101;
+
+    private void exportPdf() {
+        if (lastReport.isEmpty()) { toast("Nenhum relatório ainda."); return; }
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        create.addCategory(Intent.CATEGORY_OPENABLE);
+        create.setType("application/pdf");
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmm",
+                java.util.Locale.ROOT).format(new java.util.Date());
+        create.putExtra(Intent.EXTRA_TITLE, "dnsentinela-relatorio-" + stamp + ".pdf");
+        startActivityForResult(create, REQ_CREATE_PDF);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_CREATE_PDF || resultCode != RESULT_OK
+                || data == null || data.getData() == null) return;
+        new Thread(() -> {
+            String msg;
+            try (java.io.OutputStream out =
+                         getContentResolver().openOutputStream(data.getData())) {
+                if (out == null) throw new java.io.IOException("sem destino");
+                PdfExporter.writePdf(lastReport, out);
+                msg = "PDF exportado.";
+            } catch (Exception e) {
+                msg = "Falha ao exportar PDF: " + e.getMessage();
+            }
+            String m = msg;
+            runOnUiThread(() -> toast(m));
+        }).start();
     }
 
     private void copyReport() {
