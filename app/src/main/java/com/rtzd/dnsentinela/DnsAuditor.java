@@ -39,6 +39,9 @@ public class DnsAuditor {
         public final Map<String,String> dkim = new LinkedHashMap<>(); // seletor -> TXT
         public String mtaSts;                // TXT de _mta-sts (ou null)
         public String tlsRpt;                // TXT de _smtp._tls (ou null)
+        public final List<String> tlsaWeb = new ArrayList<>();      // TLSA _443._tcp
+        public final Map<String,List<String>> tlsaMail = new LinkedHashMap<>(); // MX -> TLSA _25._tcp
+        public String bimi;                  // TXT de default._bimi (ou null)
         public Boolean openResolver;         // null = não testado
         public String openResolverTarget;
         public final List<String> errors = new ArrayList<>();
@@ -115,6 +118,26 @@ public class DnsAuditor {
                 if (clean.toLowerCase().startsWith("v=tlsrptv1")) data.tlsRpt = clean;
             }
         } catch (Exception e) { data.errors.add("Consulta TLS-RPT falhou: " + friendly(e)); }
+
+        // DANE/TLSA: web (_443._tcp) e cada MX (_25._tcp.<host>, teto 3).
+        try { data.tlsaWeb.addAll(parseAnswers(dohQuery("_443._tcp." + domain, "TLSA"))); }
+        catch (Exception e) { /* sem TLSA é o comum */ }
+        int mxChecked = 0;
+        for (String mx : data.get("MX")) {
+            String host = DnsTrust.mxHost(mx);
+            if (host == null || mxChecked >= 3 || data.tlsaMail.containsKey(host)) continue;
+            mxChecked++;
+            try {
+                List<String> t = parseAnswers(dohQuery("_25._tcp." + host, "TLSA"));
+                if (!t.isEmpty()) data.tlsaMail.put(host, t);
+            } catch (Exception e) { /* MX sem DANE é o comum */ }
+        }
+        try {
+            for (String a : parseAnswers(dohQuery("default._bimi." + domain, "TXT"))) {
+                String clean = a.replace("\"", "").trim();
+                if (clean.toLowerCase().startsWith("v=bimi1")) data.bimi = clean;
+            }
+        } catch (Exception e) { /* sem BIMI é o comum */ }
 
         if (resolverIpOrNull != null && !resolverIpOrNull.trim().isEmpty()) {
             data.openResolverTarget = resolverIpOrNull.trim();
