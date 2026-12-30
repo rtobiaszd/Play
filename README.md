@@ -77,6 +77,7 @@ cancelável):
 - **Plano de blindagem (v0.6.0):** o relatório ordena as correções por
   explorabilidade ("feche nesta ordem"), cada item com seu **reteste**
   para confirmar o fechamento na execução seguinte (antes/depois).
+- **Exportar PDF (v0.13.0):** botão na aba Relatório gera o PDF A4 paginado no próprio aparelho (sem rede, sem dependência) e você escolhe onde salvar pelo seletor de arquivos do Android — nenhuma permissão de armazenamento é pedida. O PDF traz o mesmo relatório, com o aviso de uso autorizado no topo.
 - **Evolução do score (v0.12.0):** na aba Relatório, cada alvo com 2+
   execuções ganha uma linha do tempo do score em blocos (sparkline, escala
   fixa 0–100 p/ não exagerar variação pequena), primeira → última com a
@@ -237,7 +238,7 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
   aparelho silencioso/com firewall pode não aparecer. Confira também a
   lista DHCP do roteador.
 - Histórico guarda o resumo das execuções (score e achados) e o último
-  relatório completo; relatórios antigos completos e PDF ainda não.
+  relatório completo; relatórios antigos completos ainda não.
 
 ## 🗺️ Roadmap
 
@@ -251,7 +252,7 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 - [ ] LLM local no aparelho (Gemma/MediaPipe) atrás da interface `AiAnalyzer`
 - [ ] Opção de API externa de IA com chave do usuário
 - [x] Evolução do score por alvo a partir do histórico (sparkline) (v0.12.0)
-- [ ] Exportar relatório em PDF
+- [x] Exportar relatório em PDF (v0.13.0)
 - [ ] Checagens DNS extras: DKIM (seletores comuns), TLSA/DANE, MTA-STS, BIMI
 - [ ] Identificação de fabricante por MAC (OUI) na rede local
 - [ ] Assinatura de release via secrets + publicação na Play Store
