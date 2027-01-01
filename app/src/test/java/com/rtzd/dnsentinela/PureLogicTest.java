@@ -899,4 +899,23 @@ public class PureLogicTest {
         assertTrue(!NsPolicy.evaluate(java.util.Arrays.asList(
                 "ns1.dns.com.br", "ns2.outro.com.br")).weak());
     }
+
+    @Test public void conteudoMistoNaPaginaHttps() {
+        // script/form em http = ativo severo; query com segredo fora da evidência
+        MixedContentPolicy.Result ativo = MixedContentPolicy.evaluate(
+                "<script src=\"http://cdn.exemplo.com/a.js?token=abc123\"></script>"
+                + "<form action='http://exemplo.com/login'></form>");
+        assertTrue(ativo.severe() && ativo.active.size() == 2);
+        assertTrue(!ativo.active.toString().contains("abc123"));
+        // imagem em http = passivo; https, link de navegação e localhost não acusam
+        MixedContentPolicy.Result passivo = MixedContentPolicy.evaluate(
+                "<img src=\"http://img.exemplo.com/foto.png\">"
+                + "<a href=\"http://exemplo.com/pagina\">ir</a>"
+                + "<script src=\"https://cdn.exemplo.com/a.js\"></script>"
+                + "<img src=\"http://127.0.0.1:8080/local.png\">");
+        assertTrue(passivo.weak() && !passivo.severe()
+                && passivo.passive.size() == 1 && passivo.active.isEmpty());
+        assertTrue(!MixedContentPolicy.evaluate(null).weak());
+        assertTrue(!MixedContentPolicy.evaluate("<p>sem recurso</p>").weak());
+    }
 }
