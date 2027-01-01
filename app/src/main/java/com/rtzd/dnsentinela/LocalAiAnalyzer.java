@@ -41,6 +41,8 @@ public class LocalAiAnalyzer implements AiAnalyzer {
         for (java.util.Map.Entry<String,List<String>> e : d.tlsaMail.entrySet())
             for (String t : e.getValue()) r.facts.add("TLSA e-mail (_25._tcp." + e.getKey() + "): " + t);
         if (d.bimi != null) r.facts.add("BIMI: " + d.bimi);
+        for (java.util.Map.Entry<String,String> e : d.cnames.entrySet())
+            r.facts.add("CNAME " + e.getKey() + " → " + e.getValue());
         if (d.openResolver != null) {
             r.facts.add("Resolvedor testado: " + d.openResolverTarget
                     + " → " + (d.openResolver ? "ABERTO (responde recursão)" : "fechado"));
@@ -71,6 +73,16 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                     "NS único: " + ns.get(0),
                     "Ponto único de falha: se esse servidor cair, o domínio inteiro some (site e e-mail).",
                     "Use pelo menos 2 NS em redes diferentes (o provedor de DNS geralmente já oferece).", 10);
+        } else {
+            NsPolicy.Result nsPolicy = NsPolicy.evaluate(ns);
+            if (nsPolicy.weak()) {
+                add(r, Finding.Severity.BAIXO, "NS sem diversidade (mesmo provedor)",
+                        "Política declarada, mas com: "
+                                + joinOr(nsPolicy.weaknesses, "") + ".",
+                        "Queda, erro ou comprometimento desse único provedor derruba a delegação inteira: site e e-mail param de resolver juntos, sem rota alternativa.",
+                        "Adicione um NS secundário de outro provedor/rede (DNS secundário) ou confirme que o provedor opera os NS em redes realmente independentes.",
+                        4);
+            }
         }
 
         // DNSSEC
@@ -92,13 +104,31 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                     "Nenhum CAA publicado.",
                     "Qualquer autoridade certificadora pode emitir certificado TLS para o domínio, aumentando risco de certificado indevido.",
                     "Publique CAA restringindo às CAs que você usa, ex.: 0 issue \"letsencrypt.org\".", 5);
+        } else {
+            CaaPolicy.Result caaPolicy = CaaPolicy.evaluate(caa);
+            if (caaPolicy.weak()) {
+                add(r, caaPolicy.severe ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                        "CAA não restringe emissão de certificado",
+                        "CAA publicado, mas com: " + joinOr(caaPolicy.weaknesses, "") + ".",
+                        "Parece protegido, mas certificado indevido continua possível (ou a renovação pode travar sem aviso), abrindo caminho p/ site falso com TLS válido.",
+                        "Deixe no CAA só a(s) CA(s) que você usa (0 issue \"letsencrypt.org\"), acrescente 0 iodef \"mailto:voce@seudominio\" p/ receber recusas e remova tags críticas desconhecidas.",
+                        caaPolicy.severe ? 8 : 4);
+            } else if (caaPolicy.blocksAll) {
+                r.facts.add("CAA: emissão de certificado bloqueada (issue \";\")");
+            } else {
+                r.facts.add("CAA: emissão restrita à(s) CA(s) declarada(s), com iodef");
+            }
         }
 
         // SPF / DMARC / MX
         String spf = null;
+        java.util.List<String> spfRecords = new java.util.ArrayList<>();
         for (String t : txt) {
             String clean = t.replace("\"", "").trim();
-            if (clean.toLowerCase(Locale.ROOT).startsWith("v=spf1")) spf = clean;
+            if (clean.toLowerCase(Locale.ROOT).startsWith("v=spf1")) {
+                spf = clean;
+                spfRecords.add(clean);
+            }
         }
         boolean sendsMail = !mx.isEmpty();
         if (spf == null) {
@@ -130,6 +160,18 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                 add(r, Finding.Severity.INFO, "SPF presente e restritivo", spf,
                         "Remetentes não autorizados tendem a ser reprovados.",
                         "Revise o SPF ao trocar de provedor de e-mail.", 0);
+            }
+            // SPF quebrado: 2+ registros ou >10 consultas DNS viram
+            // permerror e o provedor trata como se não houvesse SPF.
+            SpfPolicy.Result spfPolicy = SpfPolicy.evaluate(spfRecords);
+            if (spfPolicy.weak()) {
+                add(r, spfPolicy.severe ? Finding.Severity.MEDIO
+                                : Finding.Severity.BAIXO,
+                        "SPF presente mas quebrado (permerror)",
+                        spf + " — " + String.join("; ", spfPolicy.weaknesses),
+                        "Com permerror o SPF deixa de proteger: e-mail falsificado pode passar e o legítimo pode ser recusado/spam.",
+                        "Deixe um único registro SPF, reduza include/a/mx (achate includes do provedor p/ ip4/ip6 quando ele publicar as faixas) até ficar bem abaixo de 10 consultas e remova ptr.",
+                        spfPolicy.severe ? 8 : 4);
             }
             if (!sendsMail) {
                 add(r, Finding.Severity.BAIXO, "SPF sem MX",
@@ -169,6 +211,19 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                         "Sem rua você não enxerga quem tenta falsificar seu domínio.",
                         "Adicione rua=mailto:dmarc@" + d.domain + " ao DMARC.", 3);
             }
+            // p=reject parcial: pct<100 entrega o resto; sp mais fraco
+            // deixa o subdomínio (o endereço do golpe) sem política.
+            DmarcPolicy.Result dmarcPolicy = DmarcPolicy.evaluate(d.dmarc);
+            if (dmarcPolicy.weak()) {
+                add(r, dmarcPolicy.severe ? Finding.Severity.MEDIO
+                                : Finding.Severity.BAIXO,
+                        "DMARC forte só em parte (pct/sp)",
+                        d.dmarc + " — " + String.join("; ", dmarcPolicy.weaknesses),
+                        "Quem falsifica mira a parte descoberta: a fração fora do pct ou o subdomínio com sp fraco, e o e-mail falso é entregue com seu nome.",
+                        "Suba pct até 100 (remova a tag) e iguale sp ao p (ex.: v=DMARC1; p=reject; sp=reject; rua=mailto:dmarc@"
+                                + d.domain + ").",
+                        dmarcPolicy.severe ? 8 : 4);
+            }
         }
 
         // DKIM / MTA-STS / TLS-RPT (vetor e-mail)
@@ -192,7 +247,19 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                             "Chave pública curta (" + key.length() + " caracteres base64), provável RSA 1024 ou menor.",
                             "Chave DKIM curta pode ser fatorada, permitindo assinar e-mail falso como seu domínio.",
                             "Gere chave RSA 2048 no provedor e rotacione o seletor.", 8);
-                } else {
+                }
+                // DKIM enfraquecido: t=y (teste), h=sha1, k= inválido.
+                DkimPolicy.Result dkimPolicy = DkimPolicy.evaluate(v);
+                if (dkimPolicy.weak()) {
+                    add(r, dkimPolicy.severe ? Finding.Severity.MEDIO
+                                    : Finding.Severity.BAIXO,
+                            "DKIM publicado mas enfraquecido (seletor " + e.getKey() + ")",
+                            String.join("; ", dkimPolicy.weaknesses),
+                            "A chave existe, mas a configuração faz verificadores ignorarem ou não punirem a assinatura: falsificação fica mais fácil e o DMARC perde força.",
+                            "Remova t=y, use h=sha256 (ou sem tag h), k=rsa/ed25519 e v=DKIM1 como primeira tag; depois reteste até o achado sumir.",
+                            dkimPolicy.severe ? 8 : 4);
+                }
+                if (!key.isEmpty() && key.length() >= 200) {
                     add(r, Finding.Severity.INFO, "DKIM publicado (seletor " + e.getKey() + ")",
                             "Chave pública presente (" + key.length() + " caracteres base64).",
                             "E-mail assinado pode ser verificado e alinhado ao DMARC.",
@@ -215,6 +282,41 @@ public class LocalAiAnalyzer implements AiAnalyzer {
                     "Nenhum TXT v=TLSRPTv1 em _smtp._tls." + d.domain + ".",
                     "Sem TLS-RPT você não recebe relatórios de falhas de TLS na entrega de e-mail.",
                     "Publique _smtp._tls TXT: v=TLSRPTv1; rua=mailto:tlsrpt@" + d.domain, 3);
+        }
+
+        WildcardDns.Result wildcard = WildcardDns.evaluate(d.wildcardAnswers);
+        if (wildcard.present) {
+            add(r, Finding.Severity.BAIXO, "DNS curinga (*." + d.domain + ") ativo",
+                    "Subdomínio inexistente " + d.wildcardProbe + " resolveu para "
+                            + String.join(", ", wildcard.answers)
+                            + (wildcard.alias ? " (curinga via CNAME)." : "."),
+                    "Qualquer nome sob o domínio existe: facilita phishing com subdomínio "
+                            + "oficial (login." + d.domain + ") e mascara subdomínio pendurado. "
+                            + "Pode ser intencional (SaaS multi-tenant) — confirme se é o caso.",
+                    "Se não for intencional, remova o registro * e publique só os subdomínios "
+                            + "reais; reteste: subdomínio aleatório deve voltar NXDOMAIN.", 4);
+        }
+
+        // CNAME pendurado / takeover (v0.40.0)
+        for (java.util.Map.Entry<String,String> e : d.cnames.entrySet()) {
+            DanglingCname.Result cn = DanglingCname.evaluate(
+                    e.getValue(), d.cnameTargetResolves.get(e.getKey()));
+            if (cn.severe) add(r, Finding.Severity.ALTO,
+                    "CNAME pendurado p/ serviço reivindicável (takeover): " + e.getKey(),
+                    e.getKey() + " → " + cn.target + " (" + cn.service
+                            + "), mas o alvo não resolve mais (recurso apagado).",
+                    "Quem reivindicar esse nome no " + cn.service + " passa a responder "
+                            + "pelo seu subdomínio oficial: página falsa e cookies com domínio legítimo.",
+                    "Remova o CNAME de " + e.getKey() + " agora ou recrie o recurso no "
+                            + cn.service + " sob sua conta; reteste: o alvo deve resolver "
+                            + "p/ o seu serviço ou o CNAME deve sumir.", 15);
+            else if (cn.dangling) add(r, Finding.Severity.MEDIO,
+                    "CNAME pendurado (alvo não resolve): " + e.getKey(),
+                    e.getKey() + " → " + cn.target + ", que não resolve (NXDOMAIN/sem A/AAAA).",
+                    "Subdomínio quebrado e, se o alvo for de serviço reivindicável, "
+                            + "outra pessoa pode tomá-lo e responder pelo nome oficial.",
+                    "Remova o CNAME de " + e.getKey() + " ou aponte p/ um alvo seu que "
+                            + "resolva; reteste: alvo resolvendo ou CNAME removido.", 8);
         }
 
         // DANE/TLSA + BIMI (v0.14.0)
