@@ -26,6 +26,8 @@ public class ReportBuilder {
         sb.append("- **Motor de análise:** ").append(engineName).append("\n");
         sb.append("- **Escopo:** teste autorizado e sem dano, em alvo que o usuário declarou ser dele ou ter autorização para testar. Prova mínima: nenhuma exploração, nenhum dado acessado/alterado.\n\n");
 
+        sb.append(ExecutiveSummary.markdown(r));
+
         sb.append("## Dados coletados\n\n");
         for (String f : r.facts) sb.append("- ").append(f).append("\n");
 
