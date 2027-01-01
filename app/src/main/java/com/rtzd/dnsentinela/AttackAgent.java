@@ -127,6 +127,7 @@ public class AttackAgent {
             analyzeHeaders(domain, home, r);
             analyzeCookies(home, r);
             analyzeMixedContent(home, r, verdicts);
+            analyzeSri(domain, home, r, verdicts);
             analyzeCors(domain, r, verdicts);
             analyzeHttpMethods(domain, r, verdicts);
             analyzeOpenRedirect(domain, r, verdicts);
@@ -600,6 +601,27 @@ public class AttackAgent {
                 mixed.severe() ? 12 : 6,
                 "1) Agente abriu a página inicial HTTPS como visitante. 2) No HTML público achou recurso carregado/enviado por http:// (" + evidence + "). Parou na evidência, sem buscar o recurso nem enviar formulário.",
                 "Abra a página, confira no código-fonte que não resta src/action http:// e rode a simulação de novo — o achado deve sumir da comparação antes/depois.");
+    }
+
+    private void analyzeSri(String domain, Probe home, ScanResult r, List<String> verdicts) {
+        SriPolicy.Result sri = SriPolicy.evaluate(home.body, domain);
+        if (!sri.weak()) {
+            verdicts.add("SRI: nenhum script/CSS externo sem integrity válido na página inicial — hipótese refutada");
+            return;
+        }
+        String evidence = (sri.scripts.isEmpty() ? "" : "script: " + join(sri.scripts, "; "))
+                + (sri.styles.isEmpty() ? "" : (sri.scripts.isEmpty() ? "" : " | ")
+                + "CSS: " + join(sri.styles, "; "));
+        verdicts.add("SRI: CONFIRMADO código externo sem integrity válido (" + evidence + ")");
+        add(r, sri.severe() ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                "Código externo sem SRI (integrity)",
+                "A página inicial carrega código de outro host sem hash de integridade válido — " + evidence
+                        + ". Evidência só com tag e host; nenhum recurso foi buscado.",
+                "Se a CDN/fornecedor for comprometido, o arquivo trocado executa na origem do seu site, na sessão logada do visitante — a porta é a confiança cega no terceiro.",
+                "Adicione integrity=\"sha384-…\" + crossorigin=\"anonymous\" a cada script/CSS externo (hash publicado pelo fornecedor) ou hospede o arquivo no próprio domínio com versionamento.",
+                sri.severe() ? 8 : 4,
+                "1) Agente abriu a página inicial como visitante. 2) No HTML público achou código de outro host sem integrity válido (" + evidence + "). Parou na evidência, sem baixar o arquivo.",
+                "Confira no código-fonte o integrity de cada script/CSS externo e rode a simulação de novo — o achado deve sumir da comparação antes/depois.");
     }
 
     // ------------------------------------------------------------ CORS
