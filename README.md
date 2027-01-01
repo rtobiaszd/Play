@@ -87,6 +87,7 @@ cancelável):
 - **Timing-Allow-Origin aberto (v0.45.0):** `Timing-Allow-Origin: *` libera qualquer site a ler os tempos detalhados do recurso (DNS/conexão/TLS/primeiro byte) e inferir existência/cache/tamanho por canal lateral (BAIXO); lista fechada de origens próprias é o uso legítimo. Só leitura do header, nenhuma medição feita.
 - **NEL pendurado ou excessivo (v0.48.0):** o header `NEL` manda o navegador relatar erros de rede ao grupo do `report_to`; grupo que `Report-To`/`Reporting-Endpoints` não definem, `max_age` ausente/zero ou `success_fraction=1` (trilha completa de navegação do visitante) vira achado BAIXO. Grupo definido com retenção e amostragem é o uso legítimo. Só leitura dos headers, nenhum relatório enviado.
 - **Server-Timing expõe o backend (v0.49.0):** o header `Server-Timing` publica a quebra de tempos das etapas internas; métricas nomeadas de banco/cache/auth/upstream ou muitas etapas viram achado BAIXO, e `desc=` com hostname/IP interno vira MÉDIO. Métrica genérica de total é o uso legítimo. Só leitura do header, nenhuma medição feita.
+- **Conteúdo misto na página HTTPS (v0.56.0):** o agente lê o HTML público já baixado e acusa script/iframe/formulário em `http://` (ALTO — interceptador altera código que roda na origem segura ou lê o envio) e imagem/vídeo/áudio em `http://` (MÉDIO). Link de navegação e localhost não são acusados; evidência só com tag e host, nenhum recurso buscado.
 - **NS sem diversidade (v0.55.0):** 2+ servidores NS todos sob o mesmo domínio-pai (ns1/ns2 do mesmo provedor) viram achado BAIXO — queda ou comprometimento desse provedor derruba site e e-mail juntos, sem segundo caminho de resolução. NS de provedores distintos não é acusado. Só leitura dos registros coletados.
 - **Origin-Agent-Cluster sem isolamento (v0.54.0):** `Origin-Agent-Cluster: ?0` abre mão do isolamento por origem e compartilha agent cluster/processo com os subdomínios irmãos — um blog/staging comprometido fica no mesmo processo do site principal (BAIXO); valor inválido é ignorado pelo navegador. `?1` é a boa prática. Só leitura do header.
 - **Header Refresh p/ destino fraco/externo (v0.53.0):** `Refresh` salta o visitante p/ outra página sem clique; destino em http://, domínio externo imediato, esquema executável ou segredo na query (mascarado) vira MÉDIO, externo tardio e sintaxe inválida viram BAIXO. Recarregar a própria página ou https no próprio domínio não é acusado. Só leitura do header, nenhum salto seguido.
@@ -343,6 +344,7 @@ Nesta VM de desenvolvimento (daemon do Gradle com problema), existe o
 - [x] Hipótese header Refresh: salto automático p/ http/externo (v0.53.0)
 - [x] Hipótese Origin-Agent-Cluster: ?0 sem isolamento por origem (v0.54.0)
 - [x] Hipótese NS sem diversidade: todos os NS sob o mesmo domínio-pai (v0.55.0)
+- [x] Hipótese conteúdo misto: recurso http:// dentro da página HTTPS (v0.56.0)
 - [ ] Assinatura de release via secrets + publicação na Play Store
 
 ## 📄 Licença
