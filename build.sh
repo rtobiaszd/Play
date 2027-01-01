@@ -26,7 +26,7 @@ mkdir -p "$OUT/res"
   "$OUT"/res/*.flat \
   -I "$ANDROID_JAR" --auto-add-overlay \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 55 --version-name 0.55.0
+  --version-code 56 --version-name 0.56.0
 
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -source 17 -target 17 -classpath "$ANDROID_JAR" \
   -d "$OUT/classes" \
