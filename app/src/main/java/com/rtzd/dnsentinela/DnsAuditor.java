@@ -42,6 +42,10 @@ public class DnsAuditor {
         public final List<String> tlsaWeb = new ArrayList<>();      // TLSA _443._tcp
         public final Map<String,List<String>> tlsaMail = new LinkedHashMap<>(); // MX -> TLSA _25._tcp
         public String bimi;                  // TXT de default._bimi (ou null)
+        public final Map<String,String> cnames = new LinkedHashMap<>(); // nome -> alvo CNAME
+        public final Map<String,Boolean> cnameTargetResolves = new LinkedHashMap<>();
+        public String wildcardProbe;         // subdomínio-sonda consultado
+        public final List<String> wildcardAnswers = new ArrayList<>();
         public Boolean openResolver;         // null = não testado
         public String openResolverTarget;
         public final List<String> errors = new ArrayList<>();
@@ -132,6 +136,27 @@ public class DnsAuditor {
                 if (!t.isEmpty()) data.tlsaMail.put(host, t);
             } catch (Exception e) { /* MX sem DANE é o comum */ }
         }
+        // CNAME do domínio e do www + resolução do alvo (takeover).
+        // Só consulta pública do alvo já publicado; nada é reivindicado.
+        for (String name : new String[]{domain, "www." + domain}) {
+            try {
+                List<String> ans = parseAnswers(dohQuery(name, "CNAME"));
+                if (ans.isEmpty()) continue;
+                String target = DanglingCname.normalize(ans.get(0));
+                if (target == null) continue;
+                data.cnames.put(name, target);
+                boolean resolves = !parseAnswers(dohQuery(target, "A")).isEmpty()
+                        || !parseAnswers(dohQuery(target, "AAAA")).isEmpty();
+                data.cnameTargetResolves.put(name, resolves);
+            } catch (Exception e) { /* sem CNAME é o comum no ápice */ }
+        }
+        // DNS curinga: uma consulta A a subdomínio aleatório inexistente.
+        // Se resolver, *.domínio existe (ver WildcardDns).
+        try {
+            data.wildcardProbe = "dnsentinela-sonda-"
+                    + Long.toHexString(System.nanoTime()) + "." + domain;
+            data.wildcardAnswers.addAll(parseAnswers(dohQuery(data.wildcardProbe, "A")));
+        } catch (Exception e) { /* sonda sem resposta = sem curinga */ }
         try {
             for (String a : parseAnswers(dohQuery("default._bimi." + domain, "TXT"))) {
                 String clean = a.replace("\"", "").trim();
