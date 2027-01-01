@@ -126,6 +126,13 @@ public class AttackAgent {
             r.facts.add("HTTPS / → HTTP " + home.status + " (" + home.finalUrl + ")");
             analyzeHeaders(domain, home, r);
             analyzeCookies(home, r);
+            analyzeCors(domain, r, verdicts);
+            analyzeHttpMethods(domain, r, verdicts);
+            analyzeOpenRedirect(domain, r, verdicts);
+            analyzeRobots(domain, r, verdicts);
+            analyzeSitemap(domain, r, verdicts);
+            analyzeSecurityTxt(domain, r, verdicts);
+            analyzeChangePassword(domain, r, verdicts);
             analyzeFingerprint(domain, home, r, verdicts);
             analyzeTls(domain, home, r, verdicts, progress);
             if (home.body != null && home.body.toLowerCase(Locale.ROOT).contains("index of /")) {
@@ -216,29 +223,671 @@ public class AttackAgent {
         } else {
             r.facts.add("Headers de segurança: HSTS, CSP, anti-clickjacking, nosniff e Referrer-Policy presentes");
         }
+        // CSP presente mas fraca: unsafe-inline/eval/curinga em script
+        // anulam a proteção anti-XSS (só leitura do header já recebido).
+        CspPolicy.Result csp = CspPolicy.evaluate(h.get("content-security-policy"));
+        if (csp.present && csp.weak()) {
+            add(r, Finding.Severity.MEDIO, "CSP fraca (não bloqueia XSS)",
+                    "Content-Security-Policy presente, mas com: " + join(csp.weaknesses, "; ") + ".",
+                    "Se uma falha de XSS aparecer (campo refletido, comentário, integração), o script injetado executa no navegador da vítima com a sessão dela — a CSP que deveria barrar está liberando.",
+                    "Remova 'unsafe-inline'/'unsafe-eval'/curinga de script-src; use nonce ou hash por script e lista fechada de origens. Teste em modo Report-Only antes de endurecer.",
+                    8,
+                    "1) Agente abriu https://" + domain + "/ e leu o header CSP. 2) A política libera justamente o que um XSS precisa (" + join(csp.weaknesses, "; ") + "). Nenhum payload foi enviado — a prova é a política declarada.",
+                    "Rode a simulação de novo: a CSP endurecida não deve mais gerar este achado.");
+        } else if (csp.present) {
+            r.facts.add("CSP: presente e sem fraqueza óbvia em script-src/default-src");
+        }
+        // HSTS presente mas fraco: max-age curto/zero ou sem subdomínios.
+        HstsPolicy.Result hsts = HstsPolicy.evaluate(h.get("strict-transport-security"));
+        if (hsts.present && hsts.weak()) {
+            add(r, hsts.disabled ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "HSTS fraco (rebaixamento p/ HTTP ainda possível)",
+                    "Strict-Transport-Security presente, mas com: " + join(hsts.weaknesses, "; ") + ".",
+                    "Quem controla a rede (Wi-Fi público, provedor) pode rebaixar a visita para HTTP quando a proteção expira ou não cobre o subdomínio, e ler/alterar o tráfego.",
+                    "Use Strict-Transport-Security: max-age=31536000; includeSubDomains (preload só depois de validar todos os subdomínios em HTTPS).",
+                    hsts.disabled ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu o header HSTS. 2) A política declarada não segura o HTTPS (" + join(hsts.weaknesses, "; ") + "). Nenhuma interceptação foi feita — a prova é o header.",
+                    "Rode a simulação de novo: o HSTS endurecido não deve mais gerar este achado.");
+        } else if (hsts.present) {
+            r.facts.add("HSTS: max-age=" + hsts.maxAge + "s com includeSubDomains");
+        }
+        // Anti-clickjacking presente mas fraco: ALLOWALL/ALLOW-FROM/
+        // inválido ou frame-ancestors aberto deixam embutir a página.
+        FramePolicy.Result frame = FramePolicy.evaluate(
+                h.get("x-frame-options"), h.get("content-security-policy"));
+        if (frame.present && frame.weak()) {
+            add(r, frame.open ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Anti-clickjacking fraco (página embutível por terceiros)",
+                    "Proteção declarada, mas com: " + join(frame.weaknesses, "; ") + ".",
+                    "Um site falso pode embutir sua página logada num iframe invisível e fazer a vítima clicar em botões reais (transferir, aprovar, excluir) sem perceber — clickjacking.",
+                    "Use Content-Security-Policy: frame-ancestors 'self' (ou 'none') e X-Frame-Options: SAMEORIGIN como reserva p/ navegadores antigos.",
+                    frame.open ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A política declarada permite embutir a página (" + join(frame.weaknesses, "; ") + "). Nenhuma página foi embutida — a prova é o header.",
+                    "Rode a simulação de novo: frame-ancestors 'self'/'none' não deve mais gerar este achado.");
+        } else if (frame.present) {
+            r.facts.add("Anti-clickjacking: frame-ancestors/X-Frame-Options restringindo quem embute");
+        }
+        // Referrer-Policy/nosniff presentes mas fracos ou inválidos:
+        // unsafe-url vaza a URL completa (query com token) p/ qualquer
+        // destino; valor inválido é ignorado pelo navegador.
+        MiscHeaderPolicy.Result misc = MiscHeaderPolicy.evaluate(
+                h.get("referrer-policy"), h.get("x-content-type-options"));
+        if (misc.present && misc.weak()) {
+            add(r, misc.leaksFullUrl ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Referrer-Policy/nosniff fraco ou inválido",
+                    "Proteção declarada, mas com: " + join(misc.weaknesses, "; ") + ".",
+                    "Ao clicar num link externo, o navegador pode entregar a URL completa da página (inclusive token na query) ao site de destino; sem nosniff válido, conteúdo enviado por usuário pode ser farejado e executado como outro tipo.",
+                    "Use Referrer-Policy: strict-origin-when-cross-origin e X-Content-Type-Options: nosniff (valor exato).",
+                    misc.leaksFullUrl ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A política declarada vaza ou é ignorada (" + join(misc.weaknesses, "; ") + "). Nenhum link foi clicado — a prova é o header.",
+                    "Rode a simulação de novo: os headers corrigidos não devem mais gerar este achado.");
+        } else if (misc.present) {
+            r.facts.add("Referrer-Policy/nosniff: valores válidos e sem vazamento de URL completa");
+        }
+        // Permissions-Policy/COOP fracos: recurso sensível liberado p/
+        // qualquer iframe embutido, ou janela acessível via opener.
+        FeaturePolicy.Result feat = FeaturePolicy.evaluate(
+                h.get("permissions-policy"), h.get("cross-origin-opener-policy"));
+        if (feat.present && feat.weak()) {
+            add(r, feat.openToAll ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Permissions-Policy/COOP fraco (recurso sensível liberado)",
+                    "Política declarada, mas com: " + join(feat.weaknesses, "; ") + ".",
+                    "Um iframe de terceiro embutido na página (anúncio, widget, integração comprometida) pode pedir câmera/microfone/geolocalização/pagamento em nome do seu site; COOP unsafe-none deixa a página que abriu a sua manipular a janela (tabnabbing).",
+                    "Restrinja com Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=(self) (só o que o site usa, só p/ você) e Cross-Origin-Opener-Policy: same-origin.",
+                    feat.openToAll ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A política declarada libera o recurso (" + join(feat.weaknesses, "; ") + "). Nenhum recurso foi pedido — a prova é o header.",
+                    "Rode a simulação de novo: a política restrita não deve mais gerar este achado.");
+        } else if (feat.present) {
+            r.facts.add("Permissions-Policy/COOP: sem recurso sensível liberado p/ terceiros");
+        }
+        // CORP/COEP fracos: recurso embutível por qualquer origem ou
+        // isolamento declarado com valor que o navegador ignora.
+        CrossOriginPolicy.Result xo = CrossOriginPolicy.evaluate(
+                h.get("cross-origin-resource-policy"),
+                h.get("cross-origin-embedder-policy"));
+        if (xo.present && xo.weak()) {
+            add(r, xo.openToAll ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "CORP/COEP fraco (recurso embutível por terceiros)",
+                    "Política declarada, mas com: " + join(xo.weaknesses, "; ") + ".",
+                    "Qualquer site pode embutir/carregar este recurso sem bloqueio; se ele for sensível ou autenticado, facilita vazamento por embutimento e leitura cruzada. COEP inválido não isola nada.",
+                    "Use Cross-Origin-Resource-Policy: same-origin (same-site só se subdomínios precisarem) e, se buscar isolamento, Cross-Origin-Embedder-Policy: require-corp com CORP nos recursos embutidos.",
+                    xo.openToAll ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A política declarada libera o recurso (" + join(xo.weaknesses, "; ") + "). Nenhum recurso foi embutido — a prova é o header.",
+                    "Rode a simulação de novo: CORP same-origin/same-site não deve mais gerar este achado.");
+        } else if (xo.present) {
+            r.facts.add("CORP/COEP: recurso restrito à própria origem/site");
+        }
+        // Cache compartilhado com cookie: public/s-maxage + Set-Cookie
+        // deixa CDN/proxy guardar página personalizada p/ outro visitante.
+        CachePolicy.Result cache = CachePolicy.evaluate(
+                h.get("cache-control"), !home.cookies.isEmpty());
+        if (cache.present && cache.weak()) {
+            add(r, cache.sharedWithCookie ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Cache público em resposta com cookie",
+                    "Política declarada, mas com: " + join(cache.weaknesses, "; ") + ".",
+                    "Se a página é personalizada ou define sessão, o cache compartilhado pode servir a resposta de um visitante para outro — vazamento de dados e, no pior caso, sessão alheia.",
+                    "Página com cookie/sessão: Cache-Control: private, no-store. Reserve public/s-maxage p/ conteúdo estático igual p/ todos, sem Set-Cookie.",
+                    cache.sharedWithCookie ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A resposta define cookie e declara cache compartilhado (" + join(cache.weaknesses, "; ") + "). Nenhuma página foi cacheada — a prova é o header.",
+                    "Rode a simulação de novo: private/no-store (ou sem Set-Cookie no conteúdo público) não deve mais gerar este achado.");
+        } else if (cache.present) {
+            r.facts.add("Cache-Control: sem cache compartilhado em resposta com cookie");
+        }
+        // Headers legados perigosos: filtro anti-XSS antigo ligado
+        // (abusável) e crossdomain.xml liberado p/ qualquer domínio.
+        LegacyHeaderPolicy.Result legacy = LegacyHeaderPolicy.evaluate(
+                h.get("x-xss-protection"),
+                h.get("x-permitted-cross-domain-policies"));
+        if (legacy.present && legacy.weak()) {
+            add(r, legacy.open ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Headers legados perigosos (X-XSS-Protection/cross-domain)",
+                    "Política declarada, mas com: " + join(legacy.weaknesses, "; ") + ".",
+                    "O filtro anti-XSS legado pode ser usado p/ desativar scripts de segurança da página e inferir conteúdo; cross-domain policies aberto deixa cliente legado de qualquer site ler respostas autenticadas.",
+                    "Use X-XSS-Protection: 0 (CSP é a defesa anti-XSS atual) e X-Permitted-Cross-Domain-Policies: none (ou master-only se algum cliente legado ainda precisar).",
+                    legacy.open ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A política declarada mantém defesa legada abusável/aberta (" + join(legacy.weaknesses, "; ") + "). Nenhum cliente legado foi executado — a prova é o header.",
+                    "Rode a simulação de novo: X-XSS-Protection: 0 e cross-domain none/master-only não devem gerar este achado.");
+        } else if (legacy.present) {
+            r.facts.add("Headers legados: filtro anti-XSS desligado e cross-domain restrito");
+        }
+        // CSP só em Report-Only: parece proteção, mas não bloqueia
+        // script injetado nem embutimento (só observa/avisa).
+        CspReportOnlyPolicy.Result reportOnly = CspReportOnlyPolicy.evaluate(
+                h.get("content-security-policy"),
+                h.get("content-security-policy-report-only"));
+        if (reportOnly.present && reportOnly.weak()) {
+            add(r, Finding.Severity.MEDIO,
+                    "CSP só em modo relatório (não bloqueia nada)",
+                    "Política declarada, mas com: " + join(reportOnly.weaknesses, "; ") + ".",
+                    "Se uma falha de XSS ou clickjacking aparecer, ela executa/embute igual: o Report-Only foi feito p/ testar a política antes de endurecer, não p/ proteger em produção.",
+                    "Promova a política testada p/ Content-Security-Policy (a que bloqueia); mantenha Report-Only só ao lado dela, encenando a próxima versão mais restrita.",
+                    8,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A única CSP presente é a de relatório (" + join(reportOnly.weaknesses, "; ") + "). Nenhum payload foi enviado — a prova é o header.",
+                    "Rode a simulação de novo: com Content-Security-Policy bloqueando, este achado deve sumir.");
+        } else if (reportOnly.present) {
+            r.facts.add("CSP Report-Only: encenação ao lado da CSP que bloqueia");
+        }
+        // base-uri/form-action não herdam de default-src; sem elas (e
+        // sem object-src 'none') a CSP fechada ainda deixa sequestrar
+        // base, formulário e plugin.
+        CspDirectivePolicy.Result directives =
+                CspDirectivePolicy.evaluate(h.get("content-security-policy"));
+        if (directives.present && directives.weak()) {
+            add(r, Finding.Severity.BAIXO,
+                    "CSP sem base-uri/form-action/object-src",
+                    "Política declarada, mas com: " + join(directives.weaknesses, "; ") + ".",
+                    "Com uma injeção de HTML, <base href> redireciona links/scripts relativos, formulário alterado manda credenciais p/ fora e <object> reabre vetor legado — mesmo com script-src fechado.",
+                    "Acrescente à CSP: base-uri 'self'; form-action 'self'; object-src 'none' (ajuste 'self' só onde o site realmente precisar).",
+                    4,
+                    "1) Agente abriu https://" + domain + "/ e leu o header CSP. 2) As diretivas que não herdam de default-src estão ausentes/abertas (" + join(directives.weaknesses, "; ") + "). Nenhum payload foi enviado — a prova é a política declarada.",
+                    "Rode a simulação de novo: com as três diretivas declaradas, este achado deve sumir.");
+        } else if (directives.present) {
+            r.facts.add("CSP: base-uri, form-action e object-src declarados");
+        }
+        // Timing-Allow-Origin: * libera qualquer site a medir tempos
+        // detalhados do recurso (canal lateral), sem ler conteúdo.
+        TimingPolicy.Result timing =
+                TimingPolicy.evaluate(h.get("timing-allow-origin"));
+        if (timing.present && timing.weak()) {
+            add(r, Finding.Severity.BAIXO,
+                    "Timing-Allow-Origin aberto (tempos detalhados p/ qualquer site)",
+                    "Política declarada, mas com: " + join(timing.weaknesses, "; ") + ".",
+                    "Um site qualquer pode embutir este recurso e ler DNS/conexão/TLS/primeiro byte, inferindo se ele existe, se veio do cache e o tamanho aproximado da resposta — canal lateral p/ mapear comportamento, mesmo sem ler o conteúdo.",
+                    "Remova o header se ninguém precisa medir; se CDN/monitoração própria precisar, liste só as origens dela: Timing-Allow-Origin: https://monitor.seudominio (nunca *).",
+                    4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) A política declarada libera os tempos detalhados (" + join(timing.weaknesses, "; ") + "). Nenhuma medição foi feita — a prova é o header.",
+                    "Rode a simulação de novo: sem o header, ou com lista fechada de origens, este achado deve sumir.");
+        } else if (timing.present) {
+            r.facts.add("Timing-Allow-Origin: restrito a origens nomeadas");
+        }
+        // Alt-Svc: alternativa sem TLS ou host externo anunciados a
+        // partir da origem HTTPS (rebaixamento/direcionamento).
+        AltSvcPolicy.Result altSvc =
+                AltSvcPolicy.evaluate(h.get("alt-svc"), domain);
+        if (altSvc.present && altSvc.weak()) {
+            add(r, Finding.Severity.BAIXO,
+                    "Alt-Svc anuncia alternativa fraca ou externa",
+                    "Política declarada, mas com: " + join(altSvc.weaknesses, "; ") + ".",
+                    "O navegador é instruído a buscar o mesmo conteúdo em outro protocolo/host: alternativa sem TLS abre rebaixamento p/ tráfego em claro e host externo esquecido (CDN antiga) pode passar a responder pelo seu domínio.",
+                    "Anuncie só o que você controla na mesma origem (ex.: Alt-Svc: h3=\":443\"); remova h2c e hosts externos que não forem CDN sua atual.",
+                    4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O Alt-Svc declarado anuncia alternativa fraca/externa (" + join(altSvc.weaknesses, "; ") + "). Nenhuma conexão foi feita à alternativa — a prova é o header.",
+                    "Rode a simulação de novo: sem h2c nem host externo no Alt-Svc, este achado deve sumir.");
+        } else if (altSvc.present) {
+            r.facts.add("Alt-Svc: alternativa na mesma origem (ex.: HTTP/3)");
+        }
+        // Report-To/Reporting-Endpoints: relatórios do navegador
+        // (URL/IP/user-agent do visitante) p/ http ou host externo.
+        ReportingPolicy.Result reporting = ReportingPolicy.evaluate(
+                h.get("report-to"), h.get("reporting-endpoints"), domain);
+        if (reporting.present && reporting.weak()) {
+            add(r, Finding.Severity.BAIXO,
+                    "Relatórios do navegador p/ endpoint fraco ou externo",
+                    "Política declarada, mas com: " + join(reporting.weaknesses, "; ") + ".",
+                    "O navegador envia relatórios (CSP/NEL) com URL da página, IP e user-agent dos visitantes ao endpoint declarado: em http eles trafegam em claro e host externo esquecido continua recebendo esses dados.",
+                    "Aponte os relatórios só p/ coletor seu em https (ex.: Reporting-Endpoints: default=\"https://monitor.seudominio/report\") ou remova os headers se ninguém lê os relatórios.",
+                    4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O endpoint declarado é fraco/externo (" + join(reporting.weaknesses, "; ") + "). Nenhum relatório foi enviado nem endpoint acessado — a prova é o header.",
+                    "Rode a simulação de novo: com endpoint https no seu domínio, ou sem os headers, este achado deve sumir.");
+        } else if (reporting.present) {
+            r.facts.add("Relatórios do navegador: endpoint https no próprio domínio");
+        }
+        // NEL: política de relatório de erro de rede pendurada
+        // (grupo indefinido), sem retenção ou amostrando tudo.
+        NelPolicy.Result nel = NelPolicy.evaluate(h.get("nel"),
+                h.get("report-to"), h.get("reporting-endpoints"));
+        if (nel.present && nel.weak()) {
+            add(r, Finding.Severity.BAIXO,
+                    "NEL (relatório de erro de rede) pendurado ou excessivo",
+                    "Política declarada, mas com: " + join(nel.weaknesses, "; ") + ".",
+                    "Ou ninguém recebe os erros de rede que você queria monitorar (grupo indefinido/sem retenção), ou o coletor recebe a trilha completa de navegação dos visitantes (success_fraction=1) — monitoração que não monitora, ou que coleta demais.",
+                    "Defina o grupo em Reporting-Endpoints com o mesmo nome do report_to, max_age de dias/semanas e success_fraction pequeno (ex.: 0.01); ou remova o NEL se ninguém lê os relatórios.",
+                    4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O NEL declarado está pendurado/excessivo (" + join(nel.weaknesses, "; ") + "). Nenhum relatório foi enviado — a prova é o header.",
+                    "Rode a simulação de novo: com grupo definido, max_age e amostragem, este achado deve sumir.");
+        } else if (nel.present) {
+            r.facts.add("NEL: grupo definido, com retenção e amostragem");
+        }
+        // Server-Timing: quebra de tempos do backend (e desc= com
+        // host interno) publicada p/ qualquer visitante.
+        ServerTimingPolicy.Result serverTiming =
+                ServerTimingPolicy.evaluate(h.get("server-timing"));
+        if (serverTiming.present && serverTiming.weak()) {
+            add(r, serverTiming.severe
+                            ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Server-Timing expõe o backend",
+                    "Header declarado, mas com: "
+                            + join(serverTiming.weaknesses, "; ") + ".",
+                    "Qualquer visitante recebe o mapa de etapas internas (banco/cache/auth/upstream) e o tempo de cada uma: dá p/ inferir arquitetura, achar o gargalo e mirar abuso de aplicação onde dói, sem nenhuma sonda.",
+                    "Remova o Server-Timing em produção, ou publique só uma métrica genérica de total; nunca desc= com hostname/IP interno.",
+                    serverTiming.severe ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O Server-Timing declarado expõe o backend (" + join(serverTiming.weaknesses, "; ") + "). Nenhuma medição foi feita — a prova é o header.",
+                    "Rode a simulação de novo: sem métricas internas no Server-Timing, este achado deve sumir.");
+        } else if (serverTiming.present) {
+            r.facts.add("Server-Timing: só métrica genérica, sem backend exposto");
+        }
+        // Link: preload/prerender de código externo ou em http a
+        // partir da página https (cadeia de suprimento/misto).
+        LinkHeaderPolicy.Result link =
+                LinkHeaderPolicy.evaluate(h.get("link"), domain);
+        if (link.present && link.weak()) {
+            add(r, link.severe
+                            ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Header Link busca recurso fraco ou externo",
+                    "Header declarado, mas com: "
+                            + join(link.weaknesses, "; ") + ".",
+                    "O navegador é mandado buscar código/recurso antes da hora: em http ele pode ser interceptado e alterado na rede, de host externo quem compromete aquele host executa script na sua origem, e prerender externo contata terceiro sem o visitante clicar.",
+                    "Preload só dos seus arquivos em https na própria origem; código de CDN só com integridade (SRI) e fornecedor atual; remova prerender/prefetch externo que ninguém usa.",
+                    link.severe ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O Link declarado manda buscar recurso fraco/externo (" + join(link.weaknesses, "; ") + "). Nenhum recurso foi buscado — a prova é o header.",
+                    "Rode a simulação de novo: sem Link em http nem código externo, este achado deve sumir.");
+        } else if (link.present) {
+            r.facts.add("Header Link: só recursos próprios em https");
+        }
+        // HPKP/Expect-CT: headers removidos/descontinuados; pin
+        // errado tranca o visitante fora pelo max-age inteiro.
+        DeprecatedPinPolicy.Result pins = DeprecatedPinPolicy.evaluate(
+                h.get("public-key-pins"),
+                h.get("public-key-pins-report-only"),
+                h.get("expect-ct"));
+        if (pins.present && pins.weak()) {
+            add(r, pins.severe
+                            ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Headers de pinagem obsoletos (HPKP/Expect-CT)",
+                    "Header declarado, mas com: "
+                            + join(pins.weaknesses, "; ") + ".",
+                    "HPKP foi removido dos navegadores justamente porque pin errado ou troca de chave sem backup bloqueava o site p/ o visitante pelo prazo inteiro do max-age, sem como desfazer; Expect-CT não acrescenta nada hoje. Manter os dois é risco sem proteção.",
+                    "Remova Public-Key-Pins, Public-Key-Pins-Report-Only e Expect-CT do servidor; a defesa atual é HSTS + CAA no DNS + monitoração de Certificate Transparency.",
+                    pins.severe ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) Os headers obsoletos declarados são (" + join(pins.weaknesses, "; ") + "). Nenhum pin foi testado nem relatório enviado — a prova é o header.",
+                    "Rode a simulação de novo: sem HPKP/Expect-CT, este achado deve sumir.");
+        }
+        // Accept-CH/Critical-CH: hints de alta entropia são material
+        // de fingerprinting; Critical-CH força entregar na repetição.
+        ClientHintsPolicy.Result hints = ClientHintsPolicy.evaluate(
+                h.get("accept-ch"), h.get("critical-ch"));
+        if (hints.present && hints.weak()) {
+            add(r, hints.severe
+                            ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Client Hints de alta entropia (fingerprinting)",
+                    "Header declarado, mas com: "
+                            + join(hints.weaknesses, "; ") + ".",
+                    "Modelo do aparelho, versão exata do sistema, memória, rede e tela combinados identificam o visitante mesmo sem cookie e mesmo após limpar dados — coleta que a LGPD cobra justificar e que um fornecedor de analytics embutido também recebe se delegada.",
+                    "Peça só o hint que o site realmente usa (ex.: Sec-CH-UA-Platform p/ download certo); remova Critical-CH e o pacote de alta entropia do Accept-CH.",
+                    hints.severe ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O Accept-CH/Critical-CH declarado pede (" + join(hints.weaknesses, "; ") + "). Nenhum hint foi enviado — a prova é o header.",
+                    "Rode a simulação de novo: sem hints de alta entropia nem Critical-CH, este achado deve sumir.");
+        } else if (hints.present) {
+            r.facts.add("Client Hints: só hints de baixa entropia pedidos");
+        }
+        // Refresh: salto automático sem clique; p/ fora/http é
+        // phishing com o domínio oficial ou rebaixamento.
+        RefreshPolicy.Result refresh = RefreshPolicy.evaluate(
+                h.get("refresh"), domain);
+        if (refresh.present && refresh.weak()) {
+            add(r, refresh.severe
+                            ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "Header Refresh salta p/ destino fraco/externo",
+                    "Header declarado, mas com: "
+                            + join(refresh.weaknesses, "; ") + ".",
+                    "O Refresh tira o visitante da página sozinho, sem clique: destino externo empresta a credibilidade do domínio oficial p/ phishing, http:// expõe a sessão em texto claro e segredo na query vaza p/ histórico e logs.",
+                    "Troque o Refresh por redirect HTTP 302/303 no servidor p/ destino https no próprio domínio; se o destino externo for legítimo (IdP/pagamento), documente e mantenha o salto explícito.",
+                    refresh.severe ? 8 : 4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O Refresh declarado é (" + join(refresh.weaknesses, "; ") + "). Nenhum destino foi acessado nem salto seguido — a prova é o header.",
+                    "Rode a simulação de novo: sem Refresh p/ fora/http, este achado deve sumir.");
+        } else if (refresh.present) {
+            r.facts.add("Refresh: só recarrega a página ou salta p/ https no próprio domínio");
+        }
+        // Origin-Agent-Cluster: ?0 abre mão do isolamento por
+        // origem e compartilha processo com subdomínios irmãos.
+        OriginClusterPolicy.Result cluster = OriginClusterPolicy.evaluate(
+                h.get("origin-agent-cluster"));
+        if (cluster.present && cluster.weak()) {
+            add(r, Finding.Severity.BAIXO,
+                    "Origin-Agent-Cluster sem isolamento por origem",
+                    "Header declarado, mas com: "
+                            + join(cluster.weaknesses, "; ") + ".",
+                    "Sem isolamento por origem, um subdomínio irmão comprometido (blog, staging esquecido) compartilha agent cluster/processo com o site principal, ampliando o alcance de um XSS ou vazamento por canal lateral.",
+                    "Publique Origin-Agent-Cluster: ?1 em todas as respostas do origem (e garanta que nenhum subdomínio precise compartilhar agentes síncronos com ele) ou remova o header inválido.",
+                    4,
+                    "1) Agente abriu https://" + domain + "/ e leu os headers. 2) O Origin-Agent-Cluster declarado é (" + join(cluster.weaknesses, "; ") + "). Nenhuma sonda nova — a prova é o header.",
+                    "Rode a simulação de novo: com ?1 (ou sem o header inválido), este achado deve sumir.");
+        } else if (cluster.isolated) {
+            r.facts.add("Origin-Agent-Cluster: ?1 (isolamento por origem pedido)");
+        }
     }
 
     private void analyzeCookies(Probe home, ScanResult r) {
         for (String setCookie : home.cookies) {
-            // Só nome + flags: o VALOR do cookie nunca entra no relatório.
-            String name = setCookie.split("=", 2)[0].trim();
-            String low = setCookie.toLowerCase(Locale.ROOT);
-            List<String> weak = new ArrayList<>();
-            if (!low.contains("secure")) weak.add("sem Secure");
-            if (!low.contains("httponly")) weak.add("sem HttpOnly");
-            if (!low.contains("samesite")) weak.add("sem SameSite");
+            // Só nome + atributos: o VALOR do cookie nunca entra no relatório.
+            CookiePolicy.Result cookie = CookiePolicy.evaluate(setCookie);
+            String name = cookie.name;
+            List<String> weak = cookie.weaknesses;
             if (!weak.isEmpty()) {
                 boolean sessionLike = name.toLowerCase(Locale.ROOT).matches(".*(sess|auth|token|login).*");
-                add(r, sessionLike ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                add(r, (sessionLike || cookie.severe) ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
                         "Cookie com flags fracas: " + name,
-                        "Cookie \"" + name + "\" (" + join(weak, ", ") + "). Valor não coletado.",
-                        "Sem Secure o cookie pode vazar em HTTP; sem HttpOnly um XSS lê a sessão; sem SameSite facilita CSRF.",
-                        "Defina o cookie com Secure; HttpOnly; SameSite=Lax (ou Strict) no servidor/aplicação.",
-                        sessionLike ? 10 : 4,
+                        "Cookie \"" + name + "\" (" + join(weak, "; ") + "). Valor não coletado.",
+                        "Sem Secure o cookie pode vazar em HTTP; sem HttpOnly um XSS lê a sessão; SameSite=None/ausente facilita CSRF; prefixo __Host-/__Secure- inválido é descartado pelo navegador.",
+                        "Defina o cookie com Secure; HttpOnly; SameSite=Lax (ou Strict) no servidor/aplicação; SameSite=None só com Secure e necessidade cross-site real.",
+                        sessionLike ? 10 : (cookie.severe ? 8 : 4),
                         "1) Agente abriu a página inicial. 2) O servidor entregou o cookie \"" + name + "\" com flags fracas (" + join(weak, ", ") + "). O valor não foi lido nem guardado.",
                         "Rode a simulação de novo após ajustar as flags do cookie \"" + name + "\".");
             }
         }
+    }
+
+
+    // ------------------------------------------------------------ CORS
+    private void analyzeCors(String domain, ScanResult r, List<String> verdicts) {
+        // Uma única sonda com Origin externo de teste (.example não existe):
+        // lê só os headers CORS da resposta, sem credencial e sem corpo.
+        String testOrigin = "https://origem-teste.dnsentinela.example";
+        Probe p = probe("https://" + domain + "/", "HEAD", false, false, testOrigin);
+        if (p == null) {
+            verdicts.add("CORS: INCONCLUSIVO (sonda com Origin externo sem resposta)");
+            return;
+        }
+        String acao = p.headers.get("access-control-allow-origin");
+        String acac = p.headers.get("access-control-allow-credentials");
+        CorsPolicy.Verdict v = CorsPolicy.evaluate(testOrigin, acao, acac);
+        switch (v) {
+            case REFLETIDO_COM_CREDENCIAIS:
+                verdicts.add("CORS: CONFIRMADO — reflete qualquer Origin e libera credenciais");
+                add(r, Finding.Severity.ALTO, "CORS reflete qualquer origem com credenciais",
+                        "Sonda com Origin " + testOrigin + " recebeu Access-Control-Allow-Origin refletindo essa origem e Access-Control-Allow-Credentials: true.",
+                        "Qualquer site aberto no navegador da vítima pode ler respostas autenticadas (com cookie de sessão) da sua aplicação — vazamento de dados da conta sem a vítima perceber.",
+                        "Restrinja o CORS a uma lista fechada das suas origens reais; nunca reflita o Origin recebido junto de Allow-Credentials: true.",
+                        15,
+                        "1) Agente pediu a página inicial fingindo ser um site externo (" + testOrigin + "). 2) O servidor respondeu confiando nessa origem desconhecida E liberando credenciais. Nenhuma credencial foi enviada — a prova é a declaração de confiança.",
+                        "Rode a simulação de novo: a sonda com Origin externo não deve mais ser refletida.");
+                break;
+            case REFLETIDO_SEM_CREDENCIAIS:
+                verdicts.add("CORS: CONFIRMADO — reflete qualquer Origin (sem credenciais)");
+                add(r, Finding.Severity.MEDIO, "CORS reflete qualquer origem",
+                        "Sonda com Origin " + testOrigin + " recebeu Access-Control-Allow-Origin refletindo essa origem (sem Allow-Credentials).",
+                        "Qualquer site pode ler as respostas da aplicação no navegador do visitante; se alguma rota usa token no header ou dado sensível sem cookie, ela fica legível por terceiros.",
+                        "Restrinja o CORS a uma lista fechada das suas origens reais em vez de refletir o Origin recebido.",
+                        8,
+                        "1) Agente pediu a página inicial fingindo ser um site externo (" + testOrigin + "). 2) O servidor declarou confiar nessa origem desconhecida. Nenhum corpo foi lido.",
+                        "Rode a simulação de novo: a sonda com Origin externo não deve mais ser refletida.");
+                break;
+            case CURINGA_COM_CREDENCIAIS:
+                verdicts.add("CORS: curinga (*) com credenciais — configuração contraditória");
+                add(r, Finding.Severity.BAIXO, "CORS curinga com credenciais",
+                        "Resposta traz Access-Control-Allow-Origin: * junto de Access-Control-Allow-Credentials: true.",
+                        "O navegador bloqueia leitura credenciada com curinga, mas a combinação revela intenção permissiva e quebra clientes legítimos — sinal de configuração copiada sem revisão.",
+                        "Troque o curinga pela lista fechada das suas origens se precisa de credenciais; ou remova Allow-Credentials se o conteúdo é público.",
+                        4,
+                        "1) Agente pediu a página inicial com Origin externo de teste. 2) O servidor liberou todas as origens e credenciais ao mesmo tempo.",
+                        "Rode a simulação de novo após corrigir a política CORS.");
+                break;
+            case CURINGA_PUBLICO:
+                verdicts.add("CORS: curinga (*) sem credenciais — conteúdo legível por qualquer site (ok se público)");
+                r.facts.add("CORS: Access-Control-Allow-Origin: * (sem credenciais)");
+                break;
+            default:
+                verdicts.add("CORS: origem externa de teste não liberada — hipótese refutada");
+                r.facts.add("CORS: Origin externo não refletido"
+                        + (acao != null ? " (Allow-Origin: " + acao + ")" : " (sem header CORS)"));
+        }
+        // Private Network Access: opt-in p/ site público alcançar alvo
+        // em rede privada/local pelo navegador (só leitura do header).
+        boolean externalAllowed = v == CorsPolicy.Verdict.REFLETIDO_COM_CREDENCIAIS
+                || v == CorsPolicy.Verdict.REFLETIDO_SEM_CREDENCIAIS
+                || v == CorsPolicy.Verdict.CURINGA_COM_CREDENCIAIS
+                || v == CorsPolicy.Verdict.CURINGA_PUBLICO;
+        PrivateNetworkPolicy.Result pna = PrivateNetworkPolicy.evaluate(
+                p.headers.get("access-control-allow-private-network"), externalAllowed);
+        if (pna.present && pna.weak()) {
+            verdicts.add(pna.exposedToExternal
+                    ? "Rede privada: CONFIRMADO — PNA liberado p/ origem externa (ponte p/ rede local)"
+                    : "Rede privada: PNA declarado — conferir necessidade");
+            add(r, pna.exposedToExternal ? Finding.Severity.ALTO : Finding.Severity.BAIXO,
+                    "Acesso à rede privada liberado (Private Network Access)",
+                    "Sonda com Origin " + testOrigin + " recebeu: " + join(pna.weaknesses, "; ") + ".",
+                    "Um site público aberto no navegador de alguém da rede pode alcançar este alvo interno/homologação, contornando o perímetro — leitura e ações dependem do CORS e da autenticação.",
+                    "Remova Access-Control-Allow-Private-Network: true se o acesso a partir de site público não for requisito; se for, restrinja o CORS a origens fechadas e exija autenticação forte.",
+                    pna.exposedToExternal ? 12 : 4,
+                    "1) Agente pediu a página inicial fingindo ser um site externo (" + testOrigin + "). 2) O servidor declarou aceitar acesso de rede pública p/ rede privada. Nenhuma requisição p/ rede local foi feita — a prova é o header.",
+                    "Rode a simulação de novo: sem o header (ou com CORS fechado) este achado deve sumir ou cair p/ conferência.");
+        }
+        // Vary: Origin: CORS que depende da origem sem declarar Vary
+        // deixa cache compartilhado entregar a resposta de uma
+        // origem p/ outra (envenenamento de cache).
+        boolean originSpecific = v == CorsPolicy.Verdict.REFLETIDO_COM_CREDENCIAIS
+                || v == CorsPolicy.Verdict.REFLETIDO_SEM_CREDENCIAIS;
+        VaryPolicy.Result vary = VaryPolicy.evaluate(p.headers.get("vary"), originSpecific);
+        if (vary.weak()) {
+            boolean withCredentials = v == CorsPolicy.Verdict.REFLETIDO_COM_CREDENCIAIS;
+            verdicts.add("Cache/CORS: CONFIRMADO — CORS específico sem Vary: Origin");
+            add(r, withCredentials ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                    "CORS específico sem Vary: Origin (cache pode misturar origens)",
+                    "Sonda com Origin " + testOrigin + " recebeu: " + join(vary.weaknesses, "; ") + ".",
+                    "Uma CDN/proxy compartilhado pode guardar a resposta gerada p/ uma origem e servi-la p/ outra: libera quem não devia ou quebra o cliente legítimo, sem o servidor perceber.",
+                    "Adicione Vary: Origin em toda resposta cujo Access-Control-Allow-Origin depende do Origin recebido (frameworks CORS costumam ter opção própria p/ isso).",
+                    withCredentials ? 8 : 4,
+                    "1) Agente pediu a página inicial fingindo ser um site externo (" + testOrigin + "). 2) O servidor respondeu p/ aquela origem específica sem avisar o cache que a resposta varia por origem. Nenhum cache foi envenenado — a prova é o header ausente.",
+                    "Rode a simulação de novo: com Vary: Origin este achado deve sumir.");
+        } else if (originSpecific) {
+            r.facts.add("Vary: Origin presente na resposta CORS específica");
+        }
+    }
+
+    // ------------------------------------------------------------ métodos HTTP
+    private void analyzeHttpMethods(String domain, ScanResult r, List<String> verdicts) {
+        // Uma única sonda OPTIONS: lê só o header Allow/Public. Nenhum
+        // método perigoso é enviado — a prova é o anúncio do servidor.
+        Probe p = probe("https://" + domain + "/", "OPTIONS", false, false);
+        if (p == null) {
+            verdicts.add("Métodos HTTP: INCONCLUSIVO (OPTIONS sem resposta)");
+            return;
+        }
+        HttpMethods.Result m = HttpMethods.evaluate(
+                p.headers.get("allow"), p.headers.get("public"));
+        if (!m.announced()) {
+            verdicts.add("Métodos HTTP: servidor não anuncia Allow no OPTIONS — inconclusivo, sem achado");
+            r.facts.add("Métodos HTTP: OPTIONS → HTTP " + p.status + " (sem header Allow)");
+            return;
+        }
+        r.facts.add("Métodos HTTP anunciados (OPTIONS /): " + join(m.methods, ", "));
+        if (m.connect) {
+            verdicts.add("Métodos HTTP: CONFIRMADO — CONNECT anunciado (risco de proxy aberto)");
+            add(r, Finding.Severity.ALTO, "Método CONNECT anunciado (proxy aberto?)",
+                    "OPTIONS https://" + domain + "/ anunciou Allow: " + join(m.methods, ", ") + ".",
+                    "CONNECT é método de proxy: se aceito de verdade, terceiros usam seu servidor como túnel p/ atacar outros alvos com o seu IP.",
+                    "Desative CONNECT no servidor/proxy reverso; site comum só precisa de GET/HEAD/POST (e OPTIONS p/ CORS).",
+                    12,
+                    "1) Agente perguntou via OPTIONS quais métodos a raiz aceita. 2) O servidor anunciou CONNECT. O método não foi executado — a prova é o anúncio.",
+                    "Rode a simulação de novo: CONNECT não deve mais aparecer no Allow.");
+        }
+        if (m.trace) {
+            verdicts.add("Métodos HTTP: CONFIRMADO — TRACE/TRACK anunciado (XST)");
+            add(r, Finding.Severity.MEDIO, "Método TRACE habilitado (XST)",
+                    "OPTIONS https://" + domain + "/ anunciou Allow: " + join(m.methods, ", ") + ".",
+                    "TRACE ecoa a requisição (inclusive headers) de volta; combinado a XSS em cliente antigo, vaza cookie mesmo com HttpOnly. Nenhum site precisa dele.",
+                    "Desative TRACE/TRACK (Apache: TraceEnable Off; nginx/IIS: bloquear o método) e confirme no OPTIONS.",
+                    8,
+                    "1) Agente perguntou via OPTIONS quais métodos a raiz aceita. 2) O servidor anunciou TRACE. O método não foi executado — a prova é o anúncio.",
+                    "Rode a simulação de novo: TRACE não deve mais aparecer no Allow.");
+        }
+        if (!m.writeMethods.isEmpty()) {
+            verdicts.add("Métodos HTTP: escrita anunciada na raiz (" + join(m.writeMethods, ", ")
+                    + ") — conferir se exige autenticação");
+            add(r, Finding.Severity.BAIXO, "Métodos de escrita anunciados na raiz: "
+                            + join(m.writeMethods, ", "),
+                    "OPTIONS https://" + domain + "/ anunciou Allow: " + join(m.methods, ", ") + ".",
+                    "PUT/DELETE/PATCH na raiz podem ser API legítima — mas se aceitos sem login, viram upload/remoção de arquivo p/ qualquer visitante.",
+                    "Confira se essas rotas exigem autenticação e autorização; se a raiz é só site, restrinja os métodos a GET/HEAD/POST/OPTIONS.",
+                    4,
+                    "1) Agente perguntou via OPTIONS quais métodos a raiz aceita. 2) O servidor anunciou escrita (" + join(m.writeMethods, ", ") + "). Nenhuma escrita foi tentada.",
+                    "Rode a simulação de novo após restringir os métodos ou confirmar a autenticação dessas rotas.");
+        }
+        if (!m.connect && !m.trace && m.writeMethods.isEmpty())
+            verdicts.add("Métodos HTTP: só métodos comuns anunciados (" + join(m.methods, ", ")
+                    + ") — hipótese refutada");
+    }
+
+    // ------------------------------------------------------------ open redirect
+    private void analyzeOpenRedirect(String domain, ScanResult r, List<String> verdicts) {
+        // Sondas HEAD com parâmetro de retorno p/ domínio .example
+        // (inexistente): lê só o Location, nunca segue o redirect.
+        List<String> confirmedParams = new ArrayList<>();
+        boolean answered = false;
+        for (String param : OpenRedirect.PARAMS) {
+            if (cancelled) break;
+            String url = "https://" + domain + "/?" + param + "="
+                    + java.net.URLEncoder.encode(OpenRedirect.TEST_URL,
+                            java.nio.charset.StandardCharsets.UTF_8);
+            Probe p = probe(url, "HEAD", false, false);
+            if (p == null) continue;
+            answered = true;
+            if (p.status >= 300 && p.status < 400 && OpenRedirect.confirmed(p.location))
+                confirmedParams.add(param);
+        }
+        if (!confirmedParams.isEmpty()) {
+            verdicts.add("Redirecionamento aberto: CONFIRMADO — parâmetro(s) "
+                    + join(confirmedParams, ", ") + " levam p/ domínio externo");
+            add(r, Finding.Severity.MEDIO, "Redirecionamento aberto (open redirect)",
+                    "GET/HEAD https://" + domain + "/?" + confirmedParams.get(0) + "="
+                            + OpenRedirect.TEST_URL + " respondeu redirect p/ "
+                            + OpenRedirect.TEST_HOST + " (domínio de teste inexistente).",
+                    "Qualquer pessoa monta um link com o seu domínio oficial que desemboca num site falso — phishing convincente p/ clientes e funcionários, e trampolim p/ fluxos de login/OAuth.",
+                    "Aceite só caminhos relativos ou uma lista fechada de destinos no parâmetro de retorno; rejeite URL absoluta de outro domínio.",
+                    8,
+                    "1) Agente pediu a página inicial com ?" + confirmedParams.get(0)
+                            + "= apontando p/ um domínio de teste que não existe. 2) O servidor respondeu mandando o visitante p/ lá. O redirect não foi seguido — a prova é o header Location.",
+                    "Rode a simulação de novo: o parâmetro de retorno externo não deve mais gerar redirect p/ fora do seu domínio.");
+        } else if (answered) {
+            verdicts.add("Redirecionamento aberto: parâmetros de retorno comuns não levam p/ fora — hipótese refutada");
+            r.facts.add("Open redirect: next/url/returnUrl externos não aceitos na raiz");
+        } else {
+            verdicts.add("Redirecionamento aberto: INCONCLUSIVO (sondas sem resposta)");
+        }
+    }
+
+    // ------------------------------------------------------------ robots.txt
+    private void analyzeRobots(String domain, ScanResult r, List<String> verdicts) {
+        // Um GET no arquivo público. Nenhuma rota listada é acessada:
+        // a prova é o próprio mapa publicado pelo dono.
+        Probe p = probe("https://" + domain + "/robots.txt", "GET", false, true);
+        if (p == null || p.status != 200 || p.body == null) {
+            verdicts.add("robots.txt: sem arquivo público legível — nada a mapear");
+            return;
+        }
+        RobotsPolicy.Result rb = RobotsPolicy.evaluate(p.body);
+        if (!rb.present) {
+            verdicts.add("robots.txt: resposta 200 sem diretivas (catch-all/SPA?) — inconclusivo, sem achado");
+            return;
+        }
+        r.facts.add("robots.txt: " + rb.disallowCount + " rota(s) em Disallow");
+        if (!rb.weak()) {
+            verdicts.add("robots.txt: Disallow só com rotas comuns — hipótese refutada");
+            return;
+        }
+        verdicts.add("robots.txt: CONFIRMADO — mapa público de rota(s) sensível(is): "
+                + join(rb.sensitivePaths, ", "));
+        add(r, rb.severe ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                "robots.txt entrega mapa de rotas sensíveis",
+                "GET https://" + domain + "/robots.txt lista em Disallow: "
+                        + join(rb.sensitivePaths, ", ") + ".",
+                "robots.txt não bloqueia ninguém — só pede p/ buscador não indexar. Listar backup/config/staging/interno entrega ao atacante o mapa das portas que você queria esconder, sem ele precisar adivinhar rota nenhuma.",
+                "Não use robots.txt como proteção: tire as rotas sensíveis do Disallow (ou deixe só o genérico), exija autenticação/restrição por IP nessas rotas e, se a rota não deveria existir publicamente, remova-a do servidor.",
+                rb.severe ? 8 : 4,
+                "1) Agente leu o /robots.txt público, como qualquer visitante. 2) O Disallow apontou direto p/ rota(s) sensível(is). Nenhuma rota listada foi acessada — a entrada demonstrada é o mapa.",
+                "Rode a simulação de novo: o robots.txt não deve mais listar rota sensível; confira também que essas rotas exigem login.");
+    }
+
+
+    private void analyzeSitemap(String domain, ScanResult r, List<String> verdicts) {
+        // Um GET no arquivo público. Nenhuma URL listada é acessada:
+        // a prova é a vitrine publicada pelo dono.
+        Probe p = probe("https://" + domain + "/sitemap.xml", "GET", false, true);
+        if (p == null || p.status != 200 || p.body == null) {
+            verdicts.add("sitemap.xml: sem arquivo público legível — nada a mapear");
+            return;
+        }
+        SitemapPolicy.Result sm = SitemapPolicy.evaluate(p.body);
+        if (!sm.present) {
+            verdicts.add("sitemap.xml: resposta 200 sem <loc> (catch-all/SPA?) — inconclusivo, sem achado");
+            return;
+        }
+        r.facts.add("sitemap.xml: " + sm.urlCount + " URL(s) listada(s)");
+        if (!sm.weak()) {
+            verdicts.add("sitemap.xml: só URLs públicas comuns — hipótese refutada");
+            return;
+        }
+        verdicts.add("sitemap.xml: CONFIRMADO — URL(s) que não deviam ser indexadas: "
+                + join(sm.sensitiveUrls, ", "));
+        add(r, sm.severe ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                "sitemap.xml anuncia rotas que não deviam ser indexadas",
+                "GET https://" + domain + "/sitemap.xml lista: "
+                        + join(sm.sensitiveUrls, ", ") + ".",
+                "O sitemap existe p/ buscador indexar página pública. Listar login/admin/staging/backup — ou URL com token — anuncia p/ qualquer visitante as portas que não deveriam aparecer, sem o atacante precisar adivinhar rota nenhuma.",
+                "Gere o sitemap só com páginas públicas indexáveis: tire login/admin/staging/backup/interno e qualquer URL com token/senha da query, e confira que essas rotas exigem autenticação.",
+                sm.severe ? 8 : 4,
+                "1) Agente leu o /sitemap.xml público, como qualquer visitante. 2) A lista apontou direto p/ rota(s) sensível(is). Nenhuma URL listada foi acessada — a entrada demonstrada é o anúncio.",
+                "Rode a simulação de novo: o sitemap não deve mais listar rota sensível nem URL com token.");
+    }
+
+    private void analyzeSecurityTxt(String domain, ScanResult r, List<String> verdicts) {
+        // Um GET no arquivo público; nenhum contato listado é acessado.
+        Probe p = probe("https://" + domain + "/.well-known/security.txt", "GET", false, true);
+        if (p == null || p.status != 200 || p.body == null) {
+            verdicts.add("security.txt: ausente (opcional, mas sem canal p/ reporte de falha)");
+            r.facts.add("Sem /.well-known/security.txt (opcional: canal para pesquisadores reportarem falhas)");
+            return;
+        }
+        SecurityTxtPolicy.Result st = SecurityTxtPolicy.evaluate(p.body, System.currentTimeMillis());
+        if (!st.present) {
+            verdicts.add("security.txt: resposta 200 sem campos RFC 9116 (catch-all/SPA?) — inconclusivo, sem achado");
+            return;
+        }
+        if (!st.weak()) {
+            verdicts.add("security.txt: presente e válido (Contact + Expires em dia) — hipótese refutada");
+            r.facts.add("Boa prática: /.well-known/security.txt presente e válido");
+            return;
+        }
+        verdicts.add("security.txt: CONFIRMADO — presente, mas falho: " + join(st.weaknesses, "; "));
+        add(r, Finding.Severity.BAIXO,
+                "security.txt presente, mas não cumpre o papel",
+                "GET https://" + domain + "/.well-known/security.txt: " + join(st.weaknesses, "; ") + ".",
+                "Quem encontra uma falha no seu site usa o security.txt p/ saber p/ onde reportar. Arquivo vencido ou sem contato faz o reporte ir p/ lugar nenhum — ou nem acontecer — e a falha continua aberta p/ quem ataca.",
+                "Publique Contact em https:// ou mailto: monitorado e Expires em ISO 8601 UTC com menos de 1 ano, renovando antes de vencer (RFC 9116).",
+                4,
+                "1) Agente leu o /.well-known/security.txt público. 2) Os campos não sustentam um canal de reporte confiável. Nenhum contato listado foi acessado.",
+                "Rode a simulação de novo: o security.txt deve aparecer válido, com Contact seguro e Expires em dia.");
+    }
+
+    private void analyzeChangePassword(String domain, ScanResult r, List<String> verdicts) {
+        // Um GET sem seguir o redirect e sem ler corpo: nenhum
+        // formulário de troca de senha é acessado.
+        Probe p = probe("https://" + domain + "/.well-known/change-password", "GET", false, false);
+        if (p == null) {
+            verdicts.add("change-password: sem resposta — inconclusivo");
+            return;
+        }
+        ChangePasswordPolicy.Result cp =
+                ChangePasswordPolicy.evaluate(domain, p.status, p.location);
+        if (!cp.present) {
+            verdicts.add("change-password: ausente (opcional p/ gerenciadores de senha)");
+            return;
+        }
+        if (!cp.weak()) {
+            verdicts.add("change-password: presente e apontando p/ o próprio domínio — hipótese refutada");
+            r.facts.add("Boa prática: /.well-known/change-password presente");
+            return;
+        }
+        verdicts.add("change-password: CONFIRMADO — " + join(cp.weaknesses, "; "));
+        add(r, cp.severe ? Finding.Severity.MEDIO : Finding.Severity.BAIXO,
+                "Troca de senha (.well-known/change-password) aponta p/ fora",
+                "GET https://" + domain + "/.well-known/change-password → HTTP "
+                        + p.status + " Location: " + cp.target + " (" + join(cp.weaknesses, "; ") + ").",
+                "Gerenciadores de senha mandam o usuário p/ essa URL na hora de trocar a senha. Destino em http, com segredo na URL ou em domínio alheio expõe justamente a senha nova — ou treina o usuário a digitar senha fora do seu site.",
+                "Redirecione /.well-known/change-password p/ a página de troca de senha no próprio domínio, só https, sem token na query. Se usa provedor de identidade externo, confirme que o domínio é dele.",
+                cp.severe ? 8 : 4,
+                "1) Agente pediu a URL conhecida de troca de senha, como um gerenciador faria. 2) O destino não é a página segura do próprio domínio. Nenhum formulário foi acessado e nenhuma senha foi tocada.",
+                "Rode a simulação de novo: o change-password deve apontar p/ https no próprio domínio, sem segredo na URL.");
     }
 
     // ------------------------------------------------------------ fingerprint + CVEs
@@ -557,17 +1206,6 @@ public class AttackAgent {
             }
         }
 
-        // security.txt: boa prática (contato para reporte de falha).
-        if (!cancelled) {
-            Probe sec = probe("https://" + domain + "/.well-known/security.txt", "HEAD", false, false);
-            if (sec != null && sec.status == 200
-                    && RouteValidator.classify(StackFingerprint.Kind.SENSITIVE,
-                            "/.well-known/security.txt", metaOf(sec), baselines).verdict
-                            == RouteValidator.Verdict.CONFIRMED)
-                r.facts.add("Boa prática: /.well-known/security.txt presente");
-            else
-                r.facts.add("Sem /.well-known/security.txt (opcional: canal para pesquisadores reportarem falhas)");
-        }
     }
 
     // ------------------------------------------------------------ HTTP util
@@ -594,6 +1232,11 @@ public class AttackAgent {
     }
 
     private Probe probe(String url, String method, boolean followRedirects, boolean readBody) {
+        return probe(url, method, followRedirects, readBody, null);
+    }
+
+    private Probe probe(String url, String method, boolean followRedirects, boolean readBody,
+                        String originHeader) {
         if (cancelled || requests >= MAX_REQUESTS) return null;
         pause();
         String current = url;
@@ -606,6 +1249,7 @@ public class AttackAgent {
                 conn.setReadTimeout(TIMEOUT_MS);
                 conn.setInstanceFollowRedirects(false);
                 conn.setRequestMethod(method);
+                if (originHeader != null) conn.setRequestProperty("Origin", originHeader);
                 conn.setRequestProperty("User-Agent",
                         "DNSentinelaIA/0.6 (simulacao de ataque autorizado, prova segura)");
                 Probe p = new Probe();
@@ -641,7 +1285,7 @@ public class AttackAgent {
                     List<String> chain = new ArrayList<>(p.redirects);
                     conn.disconnect();
                     current = next;
-                    Probe nextProbe = probe(current, method, followRedirects, readBody);
+                    Probe nextProbe = probe(current, method, followRedirects, readBody, originHeader);
                     if (nextProbe == null) return p;
                     nextProbe.redirects.addAll(0, chain);
                     return nextProbe;
