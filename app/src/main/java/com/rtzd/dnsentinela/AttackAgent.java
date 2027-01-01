@@ -126,6 +126,7 @@ public class AttackAgent {
             r.facts.add("HTTPS / → HTTP " + home.status + " (" + home.finalUrl + ")");
             analyzeHeaders(domain, home, r);
             analyzeCookies(home, r);
+            analyzeMixedContent(home, r, verdicts);
             analyzeCors(domain, r, verdicts);
             analyzeHttpMethods(domain, r, verdicts);
             analyzeOpenRedirect(domain, r, verdicts);
@@ -577,6 +578,29 @@ public class AttackAgent {
         }
     }
 
+
+    private void analyzeMixedContent(Probe home, ScanResult r, List<String> verdicts) {
+        MixedContentPolicy.Result mixed = MixedContentPolicy.evaluate(home.body);
+        if (!mixed.weak()) {
+            verdicts.add("Conteúdo misto: nenhum recurso http:// na página inicial HTTPS — hipótese refutada");
+            return;
+        }
+        String evidence = (mixed.active.isEmpty() ? "" : "ativo: " + join(mixed.active, "; "))
+                + (mixed.passive.isEmpty() ? "" : (mixed.active.isEmpty() ? "" : " | ")
+                + "passivo: " + join(mixed.passive, "; "));
+        verdicts.add("Conteúdo misto: CONFIRMADO na página inicial (" + evidence + ")");
+        add(r, mixed.severe() ? Finding.Severity.ALTO : Finding.Severity.MEDIO,
+                "Conteúdo misto (http:// dentro da página HTTPS)",
+                "A página inicial HTTPS referencia recurso sem criptografia — " + evidence
+                        + ". Evidência só com tag e host; nenhum recurso foi buscado.",
+                mixed.severe()
+                        ? "Script/iframe/formulário em http:// pode ser alterado por quem controla a rede do visitante: script alterado roda na origem segura e formulário envia dados em texto puro, apesar do cadeado."
+                        : "Imagem/vídeo/áudio em http:// vaza a visita e pode ser trocado em trânsito, enfraquecendo a confiança da página HTTPS.",
+                "Troque toda referência http:// por https:// (ou caminho relativo) e adicione upgrade-insecure-requests ao CSP como rede de segurança; confira também templates e conteúdo cadastrado.",
+                mixed.severe() ? 12 : 6,
+                "1) Agente abriu a página inicial HTTPS como visitante. 2) No HTML público achou recurso carregado/enviado por http:// (" + evidence + "). Parou na evidência, sem buscar o recurso nem enviar formulário.",
+                "Abra a página, confira no código-fonte que não resta src/action http:// e rode a simulação de novo — o achado deve sumir da comparação antes/depois.");
+    }
 
     // ------------------------------------------------------------ CORS
     private void analyzeCors(String domain, ScanResult r, List<String> verdicts) {
