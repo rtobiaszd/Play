@@ -173,8 +173,10 @@ public class Connectivity {
                     if (bonded != null) for (BluetoothDevice d : bonded) {
                         String name = null;
                         try { name = d.getName(); } catch (SecurityException ignored) {}
+                        String vendor = MacVendor.vendorOf(d.getAddress());
                         s.bondedDevices.add((name == null || name.isEmpty()
-                                ? "Dispositivo Bluetooth" : name));
+                                ? "Dispositivo Bluetooth" : name)
+                                + (vendor == null ? "" : " (" + vendor + ")"));
                     }
                     Collections.sort(s.bondedDevices);
                 }
