@@ -918,4 +918,24 @@ public class PureLogicTest {
         assertTrue(!MixedContentPolicy.evaluate(null).weak());
         assertTrue(!MixedContentPolicy.evaluate("<p>sem recurso</p>").weak());
     }
+
+    @Test public void sriAusenteEmCodigoExterno() {
+        // script externo sem integrity acusa; query fora da evidência
+        SriPolicy.Result r = SriPolicy.evaluate(
+                "<script src=\"https://cdn.exemplo.com/a.js?token=segredo123\"></script>"
+                + "<link rel=\"stylesheet\" href=\"//cdn.exemplo.com/a.css\">", "loja.com.br");
+        assertTrue(r.severe() && r.scripts.size() == 1 && r.styles.size() == 1);
+        assertTrue(!r.scripts.toString().contains("segredo123"));
+        // integrity válido, próprio host/subdomínio, relativo e link comum não acusam
+        assertTrue(!SriPolicy.evaluate(
+                "<script src=\"https://cdn.exemplo.com/a.js\" integrity=\"sha384-abcDEF123+/=\" crossorigin=\"anonymous\"></script>"
+                + "<script src=\"https://static.loja.com.br/a.js\"></script>"
+                + "<script src=\"/local.js\"></script>"
+                + "<link rel=\"icon\" href=\"https://cdn.exemplo.com/f.ico\">", "loja.com.br").weak());
+        // integrity malformado conta como inválido
+        assertTrue(SriPolicy.evaluate(
+                "<script src=\"https://cdn.exemplo.com/a.js\" integrity=\"md5-xyz\"></script>",
+                "loja.com.br").severe());
+        assertTrue(!SriPolicy.evaluate(null, "loja.com.br").weak());
+    }
 }
