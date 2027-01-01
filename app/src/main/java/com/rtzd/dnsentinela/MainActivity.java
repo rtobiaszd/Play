@@ -58,6 +58,9 @@ public class MainActivity extends Activity {
     private TextView historyView;
     private LinearLayout deviceCards;
     private CheckBox homologCheck;
+    private EditText llmUrlInput, llmModelInput, llmKeyInput;
+    private TextView llmStatus;
+    private ScanResult lastResult;
     private ProgressBar netProgress;
     private Button dnsButton, netButton, attackButton, attackCancelButton;
     private AttackAgent currentAgent;
@@ -150,6 +153,9 @@ public class MainActivity extends Activity {
         scopeInput.setText(prefs.getString("scope_v1", ""));
         termCheck.setChecked(prefs.getLong("term_accepted_at", 0) > 0);
         refreshScopeStatus();
+        llmUrlInput.setText(prefs.getString("llm_base_url", ""));
+        llmModelInput.setText(prefs.getString("llm_model", ""));
+        llmKeyInput.setText(prefs.getString("llm_api_key", ""));
         lastReport = prefs.getString("last_report", "");
         if (!lastReport.isEmpty()) reportText.setText(lastReport);
         refreshHistoryView();
@@ -315,6 +321,27 @@ public class MainActivity extends Activity {
             toast("Histórico limpo.");
         });
         s.addView(clearHistory);
+
+        s.addView(text("🤖 IA externa opcional (LLM plugável)", 16, TEXT, true));
+        s.addView(text("Desligado por padrão. Se configurar um endpoint compatível com "
+                + "a API da OpenAI (servidor local seu, ex.: Ollama/LM Studio na sua rede, "
+                + "ou provedor externo com a sua chave), o botão abaixo envia só o resumo "
+                + "dos achados do último teste e anexa o parecer ao relatório. A chave fica "
+                + "só neste aparelho e nunca entra no relatório.", 13, MUTED, false));
+        llmUrlInput = input("URL base, ex.: https://api.openai.com/v1 ou http://192.168.0.10:11434/v1",
+                InputType.TYPE_TEXT_VARIATION_URI);
+        llmModelInput = input("Modelo, ex.: gpt-4o-mini ou llama3.1",
+                InputType.TYPE_CLASS_TEXT);
+        llmKeyInput = input("Chave de API (opcional p/ servidor local)",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        s.addView(llmUrlInput);
+        s.addView(llmModelInput);
+        s.addView(llmKeyInput);
+        Button llmButton = primaryButton("🤖 Pedir parecer da IA externa");
+        llmButton.setOnClickListener(v -> requestLlmAdvice());
+        s.addView(llmButton);
+        llmStatus = text("", 12, MUTED, false);
+        s.addView(llmStatus);
 
         reportText = monoText();
         reportText.setText("Nenhum relatório ainda. Rode uma auditoria de DNS ou de rede local.");
@@ -540,7 +567,9 @@ public class MainActivity extends Activity {
                       .append(" — ").append(n.security)
                       .append(" · ").append(Connectivity.bandLabel(n.frequencyMhz))
                       .append(" canal ").append(Connectivity.channelFromFrequency(n.frequencyMhz))
-                      .append(" · ").append(n.levelDbm).append(" dBm");
+                      .append(" · ").append(n.levelDbm).append(" dBm")
+                      .append("\n   AP ").append(n.bssid == null ? "" : n.bssid)
+                      .append(" · ").append(MacVendor.label(n.bssid));
                     if (n.security.equals("Aberta"))
                         sb.append("\n   RISCO: rede aberta, tráfego sem criptografia do Wi-Fi.");
                     else if (n.security.equals("WEP"))
@@ -574,6 +603,7 @@ public class MainActivity extends Activity {
                   .append(Connectivity.bleSignalLabel(b.rssiDbm)).append(")")
                   .append(b.connectable ? " · conectável" : " · não conectável")
                   .append(" · ").append(b.serviceCount).append(" serviço(s) anunciado(s)")
+                  .append("\n   ").append(MacVendor.label(b.address))
                   .append("\n   ").append(Connectivity.bleRiskLabel(b));
             }
             sb.append("\nEndereços BLE podem ser aleatórios/rotativos; nenhum dispositivo foi acessado.");
@@ -675,6 +705,7 @@ public class MainActivity extends Activity {
      * da comparação p/ mostrar junto do resultado.
      */
     private String finishRun(ScanResult result, String engineName) {
+        lastResult = result;
         SharedPreferences prefs = getSharedPreferences("dnsentinela", MODE_PRIVATE);
         java.util.List<ScanHistory.Entry> entries =
                 ScanHistory.deserialize(prefs.getString("scan_history_v1", ""));
@@ -701,6 +732,46 @@ public class MainActivity extends Activity {
                 .apply();
         refreshHistoryView();
         return comparison;
+    }
+
+    /** Parecer opcional do LLM configurado pelo usuário; anexa ao relatório. */
+    private void requestLlmAdvice() {
+        if (lastResult == null) {
+            toast("Rode uma auditoria nesta sessão antes de pedir o parecer.");
+            return;
+        }
+        String baseUrl = llmUrlInput.getText().toString();
+        String model = llmModelInput.getText().toString();
+        String apiKey = llmKeyInput.getText().toString();
+        if (!LlmAdvisor.isConfigured(baseUrl, model)) {
+            toast("Configure a URL base e o modelo do LLM.");
+            return;
+        }
+        getSharedPreferences("dnsentinela", MODE_PRIVATE).edit()
+                .putString("llm_base_url", baseUrl.trim())
+                .putString("llm_model", model.trim())
+                .putString("llm_api_key", apiKey.trim())
+                .apply();
+        llmStatus.setText("Pedindo parecer ao LLM (" + model.trim() + ")…");
+        ScanResult snapshot = lastResult;
+        new Thread(() -> {
+            try {
+                String advice = LlmAdvisor.advise(baseUrl, model, apiKey, snapshot);
+                runOnUiThread(() -> {
+                    lastReport = lastReport + LlmAdvisor.reportSection(model, advice);
+                    reportText.setText(lastReport);
+                    getSharedPreferences("dnsentinela", MODE_PRIVATE).edit()
+                            .putString("last_report", lastReport).apply();
+                    llmStatus.setText("Parecer anexado ao fim do relatório. "
+                            + "Confira antes de agir.");
+                });
+            } catch (Exception e) {
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                runOnUiThread(() -> llmStatus.setText(
+                        "Não deu para falar com o LLM: " + msg
+                        + " O relatório local segue válido sem o parecer."));
+            }
+        }).start();
     }
 
     private void refreshHistoryView() {
