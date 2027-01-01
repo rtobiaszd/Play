@@ -18,11 +18,15 @@ rm -rf "$OUT/classes" "$OUT/dex"
 mkdir -p "$OUT/classes" "$OUT/dex"
 rm -f "$OUT/app.unsigned.apk" "$OUT/app.aligned.apk" dnsentinela-ia.apk
 
+mkdir -p "$OUT/res"
+"$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res"
+
 "$BT/aapt2" link -o "$OUT/app.unsigned.apk" \
   --manifest app/src/main/AndroidManifest.xml \
+  "$OUT"/res/*.flat \
   -I "$ANDROID_JAR" --auto-add-overlay \
   --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 13 --version-name 0.13.0
+  --version-code 55 --version-name 0.55.0
 
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -source 17 -target 17 -classpath "$ANDROID_JAR" \
   -d "$OUT/classes" \
