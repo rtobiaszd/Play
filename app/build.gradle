@@ -10,8 +10,8 @@ android {
         applicationId 'com.rtzd.dnsentinela'
         minSdk 29
         targetSdk 34
-        versionCode 13
-        versionName '0.13.0'
+        versionCode 55
+        versionName '0.55.0'
     }
 
     buildTypes {
