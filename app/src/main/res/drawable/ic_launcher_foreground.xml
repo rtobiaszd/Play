@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Escudo sentinela: proteção do próprio sistema, com check de "fechado". -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#14B8A6"
+        android:pathData="M54,12 L86,22 L86,50 C86,73 72,89 54,97 C36,89 22,73 22,50 L22,22 Z"/>
+    <path android:fillColor="#0A1622"
+        android:pathData="M54,20 L78,27.5 L78,50 C78,68 68,81 54,88 C40,81 30,68 30,50 L30,27.5 Z"/>
+    <path android:strokeColor="#F59E0B" android:strokeWidth="7"
+        android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M40,54 L50,64 L70,42"/>
+</vector>
